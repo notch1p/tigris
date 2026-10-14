@@ -22,7 +22,7 @@ rules.ottdump: $(BASE)
 		exit 1; \
 	fi >&2
 
-rules.mng.pdf: rules.mng.tex rules.ott.tex
+rules.mng.pdf: rules.mng.tex rules.ott.tex rules.tex
 	latexmk -pdf $<
 
 .PHONY: clean

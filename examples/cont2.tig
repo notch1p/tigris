@@ -23,14 +23,14 @@ let greet =
   let prog = call/cc fun exitK =>
         get-name exitK >>= fun name =>
           cont/pure $ "welcome, " ++ name ++ "!"
-      exit = fun
-        | "robot" => signal "You are not welcomed."
-        | s => println s
+      exit
+      | "robot" => signal "You are not welcomed."
+      | s => println s
 
   prog exit
 
 where get-name exit-with =
-  if   y-or-n "Are you a human?" 
+  if   y-or-n "Are you a human?"
   then ↑"some human"
   else exit-with "robot"
 

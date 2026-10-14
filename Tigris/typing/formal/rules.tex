@@ -78,7 +78,7 @@ can be explicitly pattern matched out of a instance with generalization.
 We now describe expression typing. Note that toplevel binding is omitted since in practice
 we simply wrap them in a Letexp whose body is \textsf{Unit}.
 
-\subsection{Constraint Generation.} Tigris implements a constraint solver with wanted pools
+\subsection{Constraint Generation} Tigris implements a constraint solver with wanted pools
 similar to that of OutsideIn(X) based on the understanding that type
 inference is a process of generating and solving constraints (Pottier, \'{R}emy).
 
@@ -206,7 +206,7 @@ to bind anything (polytypes, specifically), a type variable may be instantiated 
 -- the impredicativity, by definition, of System F. For example, consider
 \begin{align*}
   \texttt{run} &: (\forall s.\,s\to s)\to\textsf{Int},\\
-  \texttt{id}\,\textsf{run} &: ((\forall s.\,s\to s)\to\textsf{Int})\to((\forall s.\,s\to s)\to\textsf{Int}),\\
+  \texttt{id}\,\texttt{run} &: ((\forall s.\,s\to s)\to\textsf{Int})\to((\forall s.\,s\to s)\to\textsf{Int}),\\
   \texttt{Cons} &: (\forall\alpha.\,\alpha\to\alpha)\to\textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)\to\textsf{List}\,(\forall\alpha.\,\alpha\to\alpha),
 \end{align*}
 where we instantiated quantified TVs with polytypes.
@@ -246,7 +246,7 @@ the provided and expected types.
   It was meant for rank-n functions
   hiding behind a metavariable e.g. \texttt{apply g 1 id}, on the grounds that skolemizing instead
   would reject $\forall\alpha.\,\alpha\to\alpha \sim \beta\to\textsf{Bool}$, which solves with
-  $\alpha\mapsto\textsf{Bool}$. That argument -- $\vdash\mathsf{i}\sigma\Rightarrow\tau$ holds only for
+  $\alpha\mapsto\textsf{Bool}$. That argument $\vDash_\mathsf{i}\sigma\Rightarrow\tau$ holds only for
   \begin{enumerate}
     \item a poly on the \emph{provided} side,
     \item the check is at the top of that provided/expected comparison.
@@ -262,7 +262,7 @@ the provided and expected types.
   \begin{itemize}
     \item $h : (\textsf{Int}\to\textsf{Int})\to\textsf{Int}$ aliased to
       $k : (\forall\alpha.\,\alpha\to\alpha)\to\textsf{Int}$, rank-2 only: $k$ applies its argument
-      to \texttt{true}, and $h$ passes it a \texttt{(1 + \_)};
+      to \texttt{true}, and $h$ passes it a $(1 + \cdot)$;
     \item \texttt{apply g 1} $(\lambda x.\,x+1)$, the very case the rule was for, with a $g$
       that applies its argument to \texttt{true};
     \item \texttt{x ++ y} where $x : \textsf{List}\,(\textsf{Int}\to\textsf{Int}),\, y : \textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)$: the pool first solves the metavariable
@@ -272,6 +272,14 @@ the provided and expected types.
   \end{itemize}
   It is now removed at the expense of impredicativity discussed under Checking\footnote{
     \texttt{error/\{rankn-\{contra,mv\},impred-share\}} have more counterexamples.
+  }. It is confusing that I was able to construct counterexamples so easily later yet I
+  considered it sound in the first place\footnote{
+    that's what you get for coding and doing math at 5 AM nonsleep:\\
+    \texttt{
+      \hspace*{2.8em}commit 94f8e78a04370c4d6ace228884cd6864609ca8aa\\
+      \hspace*{2.8em}Author: Evan Gao <notch1p2004@outlook.com>\\
+      \hspace*{2.8em}Date:   Fri Aug 21 04:56:45 2026 +0800
+    }
   }.
 \end{remark}
 
