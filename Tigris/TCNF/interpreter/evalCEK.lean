@@ -6,25 +6,25 @@ private def checkInterrupt : EIO TypingError Unit :=
   IO.checkCanceled >>= fun
   | true => throw .Interrupted
   | false => return ()
-local macro "withInterrupt!" x:doSeq : term => ``(do $x)
+local macro "withInterrupt!" x:doSeq : term => ``(checkInterrupt *> do $x)
 
 protected def normalizeSch : Scheme -> Scheme := Prod.fst ∘ SysF.renameMVSch
 
-def computeLet (lv : LetValue .postCC) : EvaluatorCEK Value :=
+def computeLet (lv : LetValue .postCC) (kont : Kont) : EvaluatorCEK Value :=
   match lv with
   | .lit k         => return asConst k
-  | .pair p q      => .pair <$> evalAtom p <*> evalAtom q
-  | .proj i x      => projPair x i =<< lookup x
-  | .field _ i x   => projConstr x i =<< lookup x
-  | .ctor t as     => .constr t <$> as.mapM evalAtom
-  | .prim op args  => evalPrimBinop op =<< args.mapM evalAtom
-  | .extern f args => evalExtern f =<< args.mapM evalAtom
+  | .pair p q      => .pair <$> evalAtom kont p <*> evalAtom kont q
+  | .proj i x      => projPair kont x i =<< lookup kont x
+  | .field _ i x   => projConstr kont x i =<< lookup kont x
+  | .ctor t as     => .constr t <$> as.mapM (evalAtom kont)
+  | .prim op args  => evalPrimBinop kont op =<< args.mapM (evalAtom kont)
+  | .extern f args => evalExtern kont f =<< args.mapM (evalAtom kont)
   | .isCtor x t a =>
-    lookup x <&> fun
+    lookup kont x <&> fun
     | .constr t' as => .bool (t' == t && as.size == a)
     | _             => .bool false
-  | .mkClos c env => .clos c <$> env.mapM evalAtom
-  | _ => impossibleF! "computeLet: unexpected {format lv |>.pretty (indent := 23) (column := 23)}"
+  | .mkClos c env => .clos c <$> env.mapM (evalAtom kont)
+  | _ => impossibleT! "computeLet: unexpected {format lv |>.pretty (indent := 23) (column := 23)}" kont
 
 mutual
 /-- evaluate the kontinuation stack. -/
@@ -60,13 +60,13 @@ partial def evaluateLet (lv : LetValue .postCC) (kont : Kont) : EvaluatorCEK Val
   | .app 0 as | .pap 0 as =>
     impossibleT! "All branches failed to match against {format as}" kont
   | .app f as | .pap f as => withInterrupt!
-    let fv <- lookup f
-    let args <- as.mapM evalAtom
+    let fv <- lookup kont f
+    let args <- as.mapM (evalAtom kont)
     match fv with
     | .clos c cap => applyCEK c cap args.toSubarray kont
     | v => impossibleT! "callee {v} is not a code pointer" kont
   | _ => do
-    let v <- computeLet lv
+    let v <- computeLet lv kont
     «continue» v kont
 
 partial def loop (code : Code .postCC) (kont : Kont) : EvaluatorCEK Value := fun s@{locals, joins,..} => withInterrupt!
@@ -79,10 +79,10 @@ partial def loop (code : Code .postCC) (kont : Kont) : EvaluatorCEK Value := fun
     let kont' := if tail? then kont else .letK fvarId b locals kont
     evaluateLet value kont' s
   | .ret a =>
-    let v <- evalAtom a s
+    let v <- evalAtom kont a s
     «continue» v kont s
   | .cases d _ alts =>
-    let v <- lookup d s
+    let v <- lookup kont d s
     match v with
     | .unit =>
       match alts.find? fun | .default _ | .const .PUnit _ => true | _ => false
@@ -113,7 +113,7 @@ partial def loop (code : Code .postCC) (kont : Kont) : EvaluatorCEK Value := fun
     loop k kont {s with joins := joins.insert fvarId (ps, body, locals)}
   | .jmp jp args => do
     let some (ps, body, capturedEnv) := s.joins[jp]? | impossibleT! "undefined join point #{jp}" kont $ s
-    let as <- args.mapM evalAtom s
+    let as <- args.mapM (evalAtom kont · s)
     let locals := Array.foldl2 (fun acc fv a => acc.insert fv a) capturedEnv ps as
     loop body kont {s with locals}
   | .unreach _ => impossibleT! "unreachable code has been reached" kont $ s

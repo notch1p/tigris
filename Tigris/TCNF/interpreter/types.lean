@@ -61,7 +61,8 @@ def externTab : Externs := .ofList $
   [ ("%println"      , 1)
   , ("%to-string"    , 2)
   , ("%string-append", 3)
-  , ("%read"         , 4)]
+  , ("%read"         , 4)
+  , ("%break"        , 5)]
 
 abbrev EvaluatorM := ReaderT IState $ EIO TypingError
 
@@ -217,15 +218,15 @@ scoped instance : MonadLift IO EvaluatorCEK
   := ⟨liftM ∘ EIO.adapt TypingError.Lowlevel ∘ liftEIO⟩
 
 @[inline]
-def expectInt : Value -> EvaluatorCEK Int
+def expectInt (kont : Kont) : Value -> EvaluatorCEK Int
   | .int i => return i
-  | v => impossibleF! "expected Int, found {v}"
-def expectBool : Value -> EvaluatorCEK Bool
+  | v => impossibleT! "expected Int, found {v}" kont
+def expectBool (kont : Kont) : Value -> EvaluatorCEK Bool
   | .bool b => return b
-  | v => impossibleF! "expected Bool, found {v}"
-def expectStr : Value -> EvaluatorCEK String
+  | v => impossibleT! "expected Bool, found {v}" kont
+def expectStr (kont : Kont) : Value -> EvaluatorCEK String
   | .str s => return s
-  | v => impossibleF! "expected String, found {v}"
+  | v => impossibleT! "expected String, found {v}" kont
 
 section Helpers
 def asConst : TConst -> Value
@@ -234,30 +235,33 @@ def asConst : TConst -> Value
   | .PStr s  => .str s
   | .PBool b => .bool b
 
-def lookup (x : FVarId) : EvaluatorCEK Value := do
+def lookup (kont : Kont) (x : FVarId) : EvaluatorCEK Value := do
   let {topvals, locals,..} <- read
   match locals[x]? <|> topvals[x]? with
   | some v => return v
   | none   => do
-    impossibleF! "unbound fvar #{x}: not cached in `topvals`. likely implementation error in `check`/`evaluate1`."
+    impossibleT! "unbound fvar #{x}: not cached in `topvals`. likely implementation error in `check`/`evaluate1`." kont
 
-def evalAtom : Atom -> EvaluatorCEK Value
+def evalAtom (kont : Kont) : Atom -> EvaluatorCEK Value
   | .lit k  => return asConst k
-  | .erased => impossibleF! "unreachable code is reached"
-  | .fvar x => lookup x
+  | .erased => impossibleT! "unreachable code is reached" kont
+  | .fvar x => lookup kont x
 
-def projPair (s : FVarId) : Nat -> Value -> EvaluatorCEK Value
+def projPair (kont : Kont) (s : FVarId) : Nat -> Value -> EvaluatorCEK Value
   | 0, .pair p _ => return p
   | 1, .pair _ q => return q
-  | i, v => impossibleF! "invalid pair projection #{i} for #{s} => {v}"
+  | i, v => impossibleT! "invalid pair projection #{i} for #{s} => {v}" kont
 
-def projConstr (s : FVarId) : Nat -> Value -> EvaluatorCEK Value
+def projConstr (kont : Kont) (s : FVarId) : Nat -> Value -> EvaluatorCEK Value
   | i, v@(.constr t as) =>
     if h : i < as.size then return as[i]
-    else impossibleF! "invalid variant projection #{i} for #{s} => {v}"
-  | i, v => impossibleF! "invalid variant projection #{i} for #{s} => {v}"
+    else impossibleT! "invalid variant projection #{i} for #{s} => {v}" kont
+  | i, v => impossibleT! "invalid variant projection #{i} for #{s} => {v}" kont
 
-def evalPrimBinop (op : PrimOp) (args : Array Value) : EvaluatorCEK Value :=
+def evalPrimBinop (kont : Kont) (op : PrimOp) (args : Array Value) : EvaluatorCEK Value :=
+  letI expectInt  := expectInt  kont
+  letI expectStr  := expectStr  kont
+  letI expectBool := expectBool kont
   match op, h : args.size with
   | .add   , _ + 2 => applyBinOp! Add.add args expectInt  Value.int
   | .sub   , _ + 2 => applyBinOp! Sub.sub args expectInt  Value.int
@@ -266,16 +270,32 @@ def evalPrimBinop (op : PrimOp) (args : Array Value) : EvaluatorCEK Value :=
   | .eqInt , _ + 2 => applyBinOp! BEq.beq args expectInt  Value.bool
   | .eqBool, _ + 2 => applyBinOp! BEq.beq args expectBool Value.bool
   | .eqStr , _ + 2 => applyBinOp! BEq.beq args expectStr  Value.bool
-  | op, _          => impossibleF! "cannot apply {repr op} to {args}"
+  | op, _          => impossibleT! "cannot apply {repr op} to {args}" kont
 
-def evalExtern (f : String) (args : Array Value) : EvaluatorCEK Value := do
+@[inline] def readPrompt : String -> EvaluatorCEK Value :=
+  (IO.print · *> IO.getStdin >>= liftM ∘ IO.FS.Stream.getLine >>= readValue)
+
+def evalExtern (kont : Kont) (f : String) (args : Array Value) : EvaluatorCEK Value := do
   match externTab.findD f 0, h : args.size with
-  | 0, n     => impossibleF! "undefined foreign function {f}/{n}"
+  | 0, n     => impossibleT! "undefined foreign function {f}/{n}" kont
   | 1, _ + 1 => println! format args[0]; return .unit
   | 2, _ + 1 => return format args[0] |>.pretty |> .str
-  | 3, _ + 2 => applyBinOp! String.append args expectStr Value.str
-  | 4, _ + 1 => IO.print "read> " *> IO.getStdin >>= liftM ∘ IO.FS.Stream.getLine >>= readValue
-  | _, n     => impossibleF! "no implementation available for foreign function {f}/{n}"
+  | 3, _ + 2 => letI expectStr := expectStr kont; applyBinOp! String.append args expectStr Value.str
+  | 4, _ + 1 => readPrompt "read> "
+  | 5, _ + 1     =>
+    try impossibleT! "interactive break invoked." kont
+    catch e =>
+      println! e
+      println! "[0] Interrupt and abort evaluation"
+      println! "[1] continue evaluation by plugging this hole with a new value"
+      println! "[D] continue evaluation with the argument provided to break"
+      IO.print "option> " *> IO.getStdin >>= liftM ∘ IO.FS.Stream.getLine >>= fun s =>
+        match s.trimAscii.toString with
+        | "0"   => throw .Interrupted
+        | "1"   => readPrompt "value> "
+        | _     => return args[0]
+
+  | _, n     => impossibleT! "no implementation available for foreign function {f}/{n}" kont
 
 open Format (fill group pretty nestD) in
 def template {α} [ToFormat α] (name : String) (v : α) (ty : Scheme) : String :=
