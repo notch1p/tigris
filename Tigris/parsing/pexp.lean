@@ -102,7 +102,7 @@ def letBody (floorCol : Nat) : Symbol -> Array Pattern -> Option Scheme -> TPars
   fun id pre ann? => do
     match <- test (lookAhead BAR) with
     | true =>
-      let a <- barBranches matchDiscr
+      let a <- barBranches matchDiscr floorCol
       let core := transMatch pre $ pointedExp a
       return (id, unwrapAnn ann? core)
     | false =>
@@ -146,7 +146,7 @@ def letrecBody (floorCol : Nat) : Symbol -> Array Pattern -> Option Scheme -> TP
   fun id pre ann? => do
     match <- test (lookAhead BAR) with
     | true =>
-      let a <- barBranches matchDiscr
+      let a <- barBranches matchDiscr floorCol
       let core := Fix $ Fun id $ transMatch pre $ pointedExp a
       return (id, unwrapAnn ann? core)
     | false =>
@@ -210,11 +210,11 @@ def externDecl : TParser σ TopDecl := withExpected "extern declaration" do
   return .extBind id name sch
 
 def instanceBinder (floorCol : Nat) : TParser σ Binding := do
-  let f <- ID
+  let (fcol, f) <- IDcol
   let pre <- takeMany funBinderID
   match <- test (lookAhead BAR) with
   | true =>
-    let a <- barBranches matchDiscr
+    let a <- barBranches matchDiscr fcol
     return (f, transMatch pre $ pointedExp a)
   | false =>
     let a <- eqRhs floorCol

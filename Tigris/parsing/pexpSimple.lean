@@ -221,8 +221,8 @@ partial def matchDiscr  : TParser σ $ (Array Pattern × Option Expr) × Expr :=
   let p <- (·, ·) <$> sepBy1 COMMA parsePattern <*> (option? $ WHERE *> parseExpr)
   ARROW let body <- parseExpr     return (p, body)
 partial def matchExp    : TParser σ Expr := do
-  MATCH let e <- sepBy1 COMMA parseExpr; WITH
-  let br <- barBranches matchDiscr
+  let m <- kwCol "match" let e <- sepBy1 COMMA parseExpr; WITH
+  let br <- barBranches matchDiscr m
   return transPatMatrix e br
 
 /--
@@ -283,7 +283,7 @@ partial def let1 (letCol : Nat) : TParser σ (Symbol × Expr) := do
   let ann? <- option? (COLON *> PType.tyForall false ∅)
   match <- test (lookAhead BAR) with
   | true =>
-    let br <- barBranches matchDiscr
+    let br <- barBranches matchDiscr letCol
     let core := transMatch pre $ pointedExp br
     let rhs := match ann? with | some ty => Expr.Ascribe core ty
                                | none => core
@@ -299,7 +299,7 @@ partial def letrec1 (letCol : Nat) : TParser σ (Symbol × Expr) := do
   let ann? <- option? (COLON *> PType.tyForall false ∅)
   match <- test (lookAhead BAR) with
   | true =>
-    let br <- barBranches matchDiscr
+    let br <- barBranches matchDiscr letCol
     let core := Fix $ Fun id $ transMatch pre $ pointedExp br
     let rhs := match ann? with | some ty => .Ascribe core ty | none => core
     return Prod.mk id rhs
@@ -360,9 +360,9 @@ partial def fixpointExp : TParser σ Expr := do
   | none   =>                     return Var "rec"
 
 partial def funDispatch : TParser σ Expr := do
-  FUN
+  let f <- kwCol "fun"
   match <- test (lookAhead BAR) with
-  | true => let args <- barBranches matchDiscr; return pointedExp args
+  | true => let args <- barBranches matchDiscr f; return pointedExp args
   | false =>
     let pat <- takeMany1 funBinderID; ARROW let e <- parseExpr
     return transMatch pat e

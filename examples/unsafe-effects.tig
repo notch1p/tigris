@@ -1,0 +1,12 @@
+extern println "%println" : forall a, a -> Unit
+
+let x = do
+  y
+  println 30
+where y = println 40
+
+let x' =
+  match println 30 with
+  | x where match x with
+            | () => true
+    => ()

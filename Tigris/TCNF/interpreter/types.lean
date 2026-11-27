@@ -7,7 +7,51 @@ inductive Value where
   | pair (p q : Value)
   | constr (tag : Tag) : Array Value -> Value
   | clos (codeptr : FVarId) : Array Value -> Value
-deriving Repr, Inhabited
+deriving Inhabited
+
+/-- universe a la Tarski embedding in Russell universe -/
+abbrev Value.asType : Value -> Type
+  | int  _   => Int
+  | bool _   => Bool
+  | str  _   => String
+  | unit     => Unit
+  | pair p q => p.asType × q.asType
+  | constr _ vs => foldr String vs.toList -- foldr ((· × ·) ∘ asType) String vs vs.size Nat.le.refl
+  | clos   _ vs => foldr Nat vs.toList    -- foldr ((· × ·) ∘ asType) Nat vs vs.size Nat.le.refl
+  termination_by structural v => v
+where @[reducible]
+  foldr (z : Type) -- map to list to avoid WF recursion. Inline to make structural recursion happy.
+  | [] => z
+  | v :: vs => v.asType × foldr z vs
+  termination_by structural vs => vs
+
+@[grind =]
+theorem sizeOf_toList [SizeOf α] (vs : Array α) : sizeOf vs = sizeOf vs.toList + 1 := 
+  Nat.add_comm .. ▸ Array.mk.sizeOf_spec vs.toList
+@[grind! .]
+theorem sizeOf_toList_lt [SizeOf α] (vs : Array α)
+  : sizeOf vs.toList < sizeOf vs
+  := sizeOf_toList vs ▸ Nat.lt_add_one ..
+
+/-- convert Value back. -/
+def Value.embed : (v : Value) -> v.asType
+  | int i       => i
+  | bool b      => b
+  | str s       => s
+  | unit        => ()
+  | pair p q    => (embed p, embed q)
+  | constr s vs =>
+    have : sizeOf vs.toList < 1 + sizeOf s + sizeOf vs := by grind
+    foldr s vs.toList
+  | clos fid vs =>
+    have : sizeOf vs.toList < 1 + sizeOf fid + sizeOf vs := by grind
+    foldr fid vs.toList
+  termination_by v => sizeOf v
+where
+  foldr {α} (z : α) : (vs : List Value) -> Value.asType.foldr α vs
+  | []      => z
+  | v :: vs => (v.embed, foldr z vs)
+  termination_by vs => sizeOf vs
 
 unsafe def Value.ptrEqV : Value -> Value -> Bool
   | .int i, .int j => ptrEq i j || i == j   -- GMP Int. not always unboxed
@@ -62,7 +106,8 @@ def externTab : Externs := .ofList $
   , ("%to-string"    , 2)
   , ("%string-append", 3)
   , ("%read"         , 4)
-  , ("%break"        , 5)]
+  , ("%break"        , 5)
+  , ("%prim"         , 6)]
 
 abbrev EvaluatorM := ReaderT IState $ EIO TypingError
 
@@ -294,7 +339,10 @@ def evalExtern (kont : Kont) (f : String) (args : Array Value) : EvaluatorCEK Va
         | "0"   => throw .Interrupted
         | "1"   => readPrompt "value> "
         | _     => return args[0]
-
+  | 6, _ + 1 =>
+    match args[0] with
+    | .str s => readValue s
+    | v => pure v
   | _, n     => impossibleT! "no implementation available for foreign function {f}/{n}" kont
 
 open Format (fill group pretty nestD) in

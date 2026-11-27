@@ -295,6 +295,7 @@ open ASCII in private def IDlower' : TParser σ String :=
 
 @[inline, always_inline] def IDlower : TParser σ Symbol := spaces *> IDlower'
 @[inline, always_inline] def ID : TParser σ Symbol := spaces *> ID'
+@[inline, always_inline] def IDcol : TParser σ $ Nat × Symbol := spaces *> (· , ·) <$> currentColAbs <*> ID'
 
 def intLit := @ASCII.parseInt
 def strLit : TParser σ String :=
@@ -492,11 +493,12 @@ where f
 
 See also Parsing.eqRhs from Tigris.pexpSimple.
 -/
-def barBranches (branchParser : TParser σ α) : TParser σ $ Array α :=
+def barBranches (branchParser : TParser σ α) (baseCol : Nat) : TParser σ $ Array α :=
   takeMany1 do
     dumbspaces
     let col <- currentColAbs
-    BAR
+    if col < baseCol then throwUnexpected -- ad-hoc dedent through backtracking. this proves hardcoding separators
+    BAR                                   -- in aligned* combinators is a dumb idea.
     withInlineBlock col branchParser
 
 end Parsing

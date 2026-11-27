@@ -142,6 +142,7 @@ def check (s : String) (print? := true) : LowerM Value := do
       lastVal := v
   return lastVal
 
+@[inline] def check1 := EIO.toIO .userError ∘ check
 def checkFile (s : System.FilePath) (print? := true) : IO Value := do
   let s <- IO.FS.readFile s
   EIO.toIO .userError $ check s print?
