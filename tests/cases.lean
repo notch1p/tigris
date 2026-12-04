@@ -24,6 +24,7 @@ def execCases : Array TestSpec :=
   , (examples/"mutual"     , r"5"                            , .int 5                        )
   , (examples/"where"      , r"50"                           , .int 50                       )
   , (examples/"cont"       , r"42"                           , .int 42                       )
+  , (examples/"variadic"   , r"11 + 6 + 10 = 27"             , .int 27                       )
   , (examples/"fun"        , r"(40 . 60)"                    , .pair (.int 40) (.int 60)     )
   , (examples/"neg"        , r"-1"                           , .int (-1)                     )
   , (examples/"diamond"    , r"1"                            , .int 1                        )

@@ -1,0 +1,36 @@
+NB. A translation of (by abusing recursive instances)
+-- ℕ-indexed : (n : ℕ) -> Set -> Set -> Set
+-- ℕ-indexed 0 ρ _       = ρ
+-- ℕ-indexed (suc n) α ρ = α -> ℕ-indexed n α ρ
+-- 
+-- +-variadic : (n : ℕ) -> ℕ -> ℕ-indexed n ℕ ℕ
+-- +-variadic 0 acc         = acc
+-- +-variadic (suc n) acc x = +-variadic n (acc + x)
+
+extern prInt "pprint" : Int -> Unit
+extern print "princ" : String -> Unit
+
+class Nat-Indexed ρ where
+  ofNat : Int -> ρ
+
+instance Nat-Indexed Int where
+  ofNat x = x
+
+instance -- w/o specialization & inlining the performance is shit
+  ∀ρ [Nat-Indexed ρ], Nat-Indexed (Int -> ρ)
+where
+  ofNat acc x = ofNat (acc + x)
+
+let «+-variadic» 
+  : ∀ρ [Nat-Indexed ρ], ρ
+  = ofNat 0
+
+let main = do
+  let x = «+-variadic» 11
+      y = «+-variadic» 1 2 3
+      z = «+-variadic» 1 2 3 4
+
+  prInt x; print " + "
+  prInt y; print " + "
+  prInt z; print " = "
+  x + y + z

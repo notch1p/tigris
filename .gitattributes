@@ -1,10 +1,10 @@
-*.tig                             linguist-language=ocaml
+*.tig                             linguist-language=lean
 expr.tig.old.lisp                 linguist-vendored
-examples/typeclass*.tig           linguist-language=haskell
-examples/poly-ref*.tig            linguist-language=haskell
-examples/where.tig                linguist-language=haskell
-examples/neg.tig                  linguist-language=haskell
-examples/hkt-*.tig                linguist-language=haskell
+examples/typeclass*.tig           linguist-language=lean
+examples/poly-ref*.tig            linguist-language=lean
+examples/where.tig                linguist-language=lean
+examples/neg.tig                  linguist-language=lean
+examples/hkt-*.tig                linguist-language=lean
 examples/**                       linguist-vendored
 runtime.lean                      linguist-vendored
 docs/midterm/report.tex           linguist-vendored
