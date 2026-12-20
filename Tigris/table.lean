@@ -1,7 +1,7 @@
 import PP.dependentPP
 import Tigris.parsing.types
 import Tigris.typing.ttypes
-import Tigris.oldInterpreter.types
+-- import Tigris.oldInterpreter.types
 
 open PrettyPrint Alignment
 /-- truncate a string to length `n - 1`, extracting from both
@@ -14,11 +14,11 @@ def truncate (n : Nat) (s : String) : String :=
 
 def EnvHeader : List Text.SString := ["id", "type", "value"].map fun s => ⟨s, {style := [.bold]}⟩
 def alignE : Align EnvHeader := (left, left, right)
-def genTable (E : Env) (widTy : Nat) (widVal : Nat) : VEnv -> TableOf EnvHeader
-  | {env := VE} => ⟨E.1.keysArray.map fun (k : String) =>
-    ( .str k
-    , .str $ truncate widTy  $ toString $ E.1.get! k
-    , .str $ truncate widVal $ toString $ VE.getD  k (.VEvalError "⋯ "))⟩
+--def genTable (E : Env) (widTy : Nat) (widVal : Nat) : VEnv -> TableOf EnvHeader
+--  | {env := VE} => ⟨E.1.keysArray.map fun (k : String) =>
+--    ( .str k
+--    , .str $ truncate widTy  $ toString $ E.1.get! k
+--    , .str $ truncate widVal $ toString $ VE.getD  k (.VEvalError "⋯ "))⟩
 
 
 def PEnvHeader : List Text.SString := ["op", "prec", "assoc"].map fun s => ⟨s, {style := [.bold]}⟩
@@ -40,6 +40,8 @@ def tigiMsg : TableOf HelpHeader := .mk $
    , (.str "#(type|check) <exp>"    , .str "typecheck <exp> without evaluating it")
    , (.str "#tast <exp>"            , .str "dump the typed parsetree of <expr>")
    , (.str ""                       , .str "that is, System F IR, the core calculus")
+   , (.str "#edit <args>"           , .str "launch editor with <args> passed to it")
+   , (.str ""                       , .str "editor given by EDITOR or VISUAL")
    , (.str "#ast <exp|decl>"        , .str "dump the parsetree of <exp|decl>")
    , (.str "#flush"                 , .byl "flush the REPL environment")
    , (.str "#disassemble <sym>"     , .str "Dump an object in TCNF. <sym> is one of")

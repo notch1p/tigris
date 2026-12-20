@@ -20,9 +20,9 @@ let foo : List Bool × List String =
   and 😱 : Bool = false
   and f : (∀α, List α → List α) → List Bool × List String =
     fun x : ∀α, List α → List α =>
-      ⟨x (Cons@Bool 😋 (Cons@Bool 😱 Nil@Bool)),
-       x (Cons@String "😋" (Cons@String "😱" Nil@String))⟩
-  in f reverse@?m.16
+      ⟨x@Bool (Cons@Bool 😋 (Cons@Bool 😱 Nil@Bool)),
+       x@String (Cons@String "😋" (Cons@String "😱" Nil@String))⟩
+  in f Λ α₁. reverse@α₁
 ;; == Runtime ==
 (load "runtime.lisp")
 

@@ -61,8 +61,8 @@ this is different from OCaml's Let-group semantics.
 Tigris is in System F. The type system supports arbitrary ranked types,
 allows polytypes to nest everywhere in the types\footnote{Though a higher-rank scheme cannot carry predicates, for now.}.
 Later we'll show how \emph{partial} impredicativity is obtained ``for free''
-without Quick Look (Serrano et al. ICFP'20), unlike GHC -- and why much of what we
-once boasted was unsound.
+without Quick Look (Serrano et al. ICFP'20), unlike GHC -- and some unfounded
+conclusions we once boasted about.
 
 The usually-absent type lambda is part of the syntax directly to encode both higher-kinded
 types and type synonyms (abbreviations). It is handled with care to ensure no beta-redexes
@@ -91,12 +91,12 @@ inference is a process of generating and solving constraints (Pottier, \'{R}emy)
 
 \nonterms{constraint}
 
-\paragraph{Term Inference.} $[[R ; G |= e => ty | Cs]]$ reads,
-under typing environment $[[G]]$ and rigid set $[[R]]$,
+\paragraph{Term Inference.} $[[G |= e => ty | Cs]]$ reads,
+under typing environment $[[G]]$,
 $e$ is inferred to be $ty$. Below we give the trivial ones directly, then elaborate
 on mroe interesting cases.
 
-\drules[I]{$[[R ; G |= e => ty | Cs]]$}{term inference}{Var,Lam,Prod,Ascribe-Mono,Cond,Fix,Match}
+\drules[I]{$[[G |= e => ty | Cs]]$}{term inference}{Var,Lam,Prod,Ascribe-Mono,Cond,Fix,Match}
 
 \subparagraph{Function Application.} We eagerly consume the arrow when possible. In the
 case that the function's instantiated type is not (yet) an arrow, possibly
@@ -112,28 +112,34 @@ The two cases are given below as
   \drule{I-App-MV}
 \end{mathpar}
 
-Type ascriptions are divided into rank-1 and rank-n. The shallow subsumption $\vdash_\textsf{sh}$
-from jones2007 gave rise to two derivation \rref{Spec,Skol}
-which corresponding to the two \texttt{solveAll}s in rank-1. Meanwhile, we switch to
-check mode for rank-n modulo predicates for which the paper's \rref{Gen2,Annot} provide
-guidances.
+Type ascriptions, rank-1 or rank-n alike, switch to check mode, modulo predicates, for which
+the paper's \rref{Gen2,Annot} provide guidance. We first check a term against the annotation
+with fresh \emph{skolems}, and the ascription itself has a fresh \emph{instance} of the
+annotation, whose context is wanted at the use site.
 Monotype ascription is trivial enough that we've given it above already.
 
-\subparagraph{Rank-1 Ascription.} \Rref{Spec} solves against the instantiated
-annotation whereas \rref{Skol} solves against its skolemization, with escape-check
-on rigids. It is worth noting the solving here is \emph{lax}, or \emph{best effort},
-in the comments, which simply means ``solve what we can'': by
-returning a partial subst, leaving the rest to the outer pool
-(i.e. the outer call to \texttt{solveAll}) to try again instead of signaling an error.
-Readers may see this as a kind of backtracking -- we try again in hopes that the outer pool
-may reveal more solutions that makes the unsolvables solvable.
-
 \begin{mathpar}
-  \drule{I-Ascribe-RankOne}
-  \drule{I-Ascribe-RankN}
+  \drule{I-Ascribe}
 \end{mathpar}
 
-\subparagraph{Rank-N Ascription.} An interesting case is that we do not have prenex
+The equations of the check go to the pool like any other, skolems included thus a term \emph{less
+general} than its annotation is reported there, and the skolems must not escape their scope
+(see the Let-expression). Once solved, each skolem is replaced in the elaborated term by the
+corresponding instance variable, which reads $(\Lambda\overline{\alpha}.\,e)\,\overline{\beta}$ (beta-normal).
+
+\begin{remark}
+  Rank-1 ascriptions used to be split along the shallow subsumption $\vdash_\textsf{sh}$
+  (jones2007) into \rref{Spec,Skol}, implemented as two local, \emph{best-effort} solves
+  (``solve what we can'', leaving the rest to the outer pool). Only Spec's equation, against
+  the instance, reached the pool; Skol's, against the skolems, lived in the local solve
+  alone, whose leftovers were dropped, losing rigidity (i.e. instantiated what should have been stayed general).
+  e.g. $\textsf{Boxed}\ \alpha = \textsf{B}\ \alpha$, $(\textsf{B}\ 1 : \forall m.\,m\
+  \textsf{Int})$ solved $m := \textsf{Boxed}$ where forall gets instantiated. The
+  rank-n path instantiated the top-level binders with plain metavariables and never checked
+  them at all.
+\end{remark}
+
+\subparagraph{Prenex conversion.} An interesting case is that we do not have prenex
 conversion\footnote{
   the coercion counterpart of deep skolemization $\vdash_\textsf{dsh}$.
   The latter is used for \emph{annotated} lambdas \rref{AAbs2}
@@ -178,28 +184,76 @@ requires the following steps:
       by the pool, not \emph{robbed} by us;
       Also, ``abstract'' and ``generalize'' are used interchangably.
     }
-    free vars on top of the substituted result from step 1.
+    free vars on top of the substituted result from step 1, minus those of the solved
+    environment.
   \item Re-solve again with refinement enabled.
   \item Manually consume the group's constraint to avoid
     outer pools re-solving the same, unskolemized constraints, otherwise it defeats
     the very work we've done. Given the fact that the pool is non-consuming in the sense it does not
     consumes constraints by itself. Practically, \texttt{solveAll} isn't even in the typechecking
     monad \texttt{InferC}, pure-by-construction.
-  \item Finally, undo step 2 (unskolemize) and generalize by plain HM(X).
+
+    Sometimes constraints can restrict the \emph{enclosing} scope and we must hand \textbf{those} back
+    (judgement $\textsf{outer}$). By \textbf{those} we mean the solutions of the environment's fvs, as
+    equations, and the wanteds left on them.
+  \item Check that the skolems introduced by checking within the group (\rref{C-Skol,I-Ascribe})
+    stay in their scope ($\textsf{noescape}$): a skolem's scope is the check that introduced it,
+    and no metavariable created outside that check may be solved to a type mentioning it. This
+    is GHC's level check, with the order in which metavariables are created standing for the
+    level; it covers the group's types and the solved environment in particular.
+  \item Finally, undo step 2 (unskolemize, which inverts step 2 only) and generalize by plain HM(X)
+    against the solved environment.
 \end{enumerate}
+
+\begin{remark}
+  Steps 4 to 6 had problems that permitted ill-typed programs.
+  Consuming dropped the restriction on the enclosing scope:
+  $\lambda y.\,\textbf{let}\ z = y + 1\ \textbf{in}\ \textbf{if}\ y\ \textbf{then}\ z\ \textbf{else}\ 0$
+  typechecked with $y : \textsf{Bool}$; Generalization used the unsolved $\Gamma$:
+  in $\lambda y.\,\textbf{let}\ g\ x = y\ x\ \textbf{in}\ (g\ 1, g\ \texttt{true})$, $g$'s variables
+  are $y$'s after solving, yet $g$ was generalized over them. And unskolemization turned
+  \emph{every} skolem back into a quantifiable variable: with
+  $k : (\forall\alpha.\,\alpha\to\alpha)\to\textsf{Int}$, $\textit{bad}\ y = k\ y$ was given
+  $\forall\alpha.\,(\alpha\to\alpha)\to\textsf{Int}$ and could be applied to $\lambda x.\,x+1$.
+
+  The judgements also used to carry a \emph{rigid set} of the lambda/pattern-bound
+  variables, which the old rank-1 ascription forbade its local solve to bind. We've switched to GHC-style level check
+  which also covers what it never did, the polymorphic arguments: matching
+  \texttt{Cons y \_} on \textsf{Nil} and passing $y$ to $k$ above typechecked, $y$'s type being
+  solved to $k$'s skolem.
+\end{remark}
 
 \paragraph{Checking.}
 Checking monotypes is trivial. It is more interesting to see what unrestricted
 binding under checking allows us to achieve.
 
-\drules[C]{$[[R ; G |= e <= ty | Cs]]$}{term checking}{Skol,Default,Lam-Mono,Lam-Poly}
+\drules[C]{$[[G |= e <= ty | Cs]]$}{term checking}{Skol,Default,Lam-Mono,Lam-Poly,Prod}
 \Rref{C-Skol} is also a derivation of the shallow subsumption.
 This way we can make sure the type of $[[e]]$
-is as general (if not more) as that of the user.
+is as general (if not more) as that of the user. Its skolems are fresh per check and must not
+escape (see the Let-expression); in elaboration the check introduces a $\Lambda$ over them,
+e.g. $g\ 1\ \textit{id}$ elaborates to $g\ 1\ (\Lambda\alpha.\,\textit{id}\,\alpha)$.
 
 \Rref{Lam-Mono,Lam-Poly} are the keys to arbitrary-rank types. Concretely in \rref{Lam-Poly}
 the parameter is bound with the domain as-is, a scheme, so that a polymorphic parameter
 instantiates (\rref{I-Var}) at each use in the body.
+
+Syntax-wise (modulo semantics), there's no difference between an arrow type and a product type.
+Thus \rref{C-Prod} does for pairs what \rref{Lam-Mono,Lam-Poly} do for arrows: the built-in product
+type whose introduction is syntax of which each component is checked against its own type.
+Thus $(\lambda x.\,x, 1)$ checks against $(\forall\alpha.\,\alpha\to\alpha)\times\textsf{Int}$
+without any metavariable being solved to a polytype, and the component elaborates to
+$\Lambda\alpha.\,\lambda x{:}\alpha.\,x$. \Rref{P-Prod} is the elimination.
+the components are read off the scrutinee's type when that is known (and a
+ctor pattern's fields likewise), so a variable bound by a pattern at a polytype stays
+polymorphic.
+
+We furthermore compared the behavior to GHC as it somewhat relates to impredicative types.
+But in short GHC checks tuples the same way, by decomposing the expected type; it needs
+\texttt{ImpredicativeTypes} only to \emph{write} $(\forall a.\,a\to a, \textsf{Int})$, its tuple being an
+ordinary type constructor. Here the pair is on the rank-n side of the dividing line: what takes
+impredicativity is a polymorphic function's type variable instantiated at a polytype, not a
+polytype appearing under a type former whose introduction and elimination are syntax.
 
 Impredicativity, on the other hand, comes with the representation. Since we allow a metavariable
 to bind anything (polytypes, specifically), a type variable may be instantiated with a polytype
@@ -221,19 +275,23 @@ by substituting it in, or through an ascription; Plain program would get rejecte
 }.
 Polytypes in constructor fields, e.g.
 $\texttt{PCons} : (\forall\alpha.\,\alpha\to\alpha)\to\textsf{PList}\to\textsf{PList}$, are
-unaffected, since the field's type is visible both when constructing and when matching.
+unaffected, since the field's type is visible both when constructing and when matching. So are
+pairs (\rref{C-Prod,P-Prod}), and matching against a known type: \texttt{Cons g \_} on a
+$\textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)$ binds $g$ at the polytype\footnote{
+  see \texttt{examples/rankn-data}.
+}.
 
 Notice the claim is quantified with \textit{partial}. The deleted \rref{U-Inst1} instantiated any forall against
 non-polys in an equation thus a polytype behind a metavariable \emph{was} instantiated at its uses:
 \texttt{(id run) id}, \texttt{apply g 1 id}, $[\texttt{id}] : \textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)$, and matching an element out of such a list to
 apply it all typechecked. That part of impredicativity was obtained erroneously which we shall
-explain below.
+explain below. (The last is back, soundly, when the list's type is known: see above.)
 
 \paragraph{Instantiation.}
 A central part of our typechecker, which, is especially the case after first-order refactoring,
 unification is no longer higher-order -- homogenous unification for polytypes up to renaming
 by \rref{U-TSch}. Instantiation thus happens in
-\rref{I-Var,I-App-Arrow,C-Default} and \rref{Spec} of rank-1 ascription, where we know
+\rref{I-Var,I-App-Arrow,C-Default} and the instance of \rref{I-Ascribe}, where we know
 the provided and expected types.
 
 \begin{remark}[Why \rref{U-Inst1} is unsound]

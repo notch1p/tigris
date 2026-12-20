@@ -2,7 +2,7 @@
 
 let prInt : Int → Unit = pprint
 
-let print : String → Unit = princ
+let print : String → String = princ
 
 let i_Nat-Indexed_0 : Nat-Indexed Int = Nat-Indexed@Int fun x : Int => x
 
@@ -18,31 +18,31 @@ let +-variadic : ∀α [Nat-Indexed α], α =
 let main : Int =
   let rd_Nat-Indexed_0 : Nat-Indexed Int = i_Nat-Indexed_0
   and rd_Nat-Indexed_1 : Nat-Indexed (Int → Int) =
-    Λ α. i_Nat-Indexed_1@Int rd_Nat-Indexed_0
+    i_Nat-Indexed_1@Int rd_Nat-Indexed_0
   and rd_Nat-Indexed_2 : Nat-Indexed (Int → Int → Int) =
-    Λ α. i_Nat-Indexed_1@(Int → Int) rd_Nat-Indexed_1
+    i_Nat-Indexed_1@(Int → Int) rd_Nat-Indexed_1
   and rd_Nat-Indexed_3 : Nat-Indexed (Int → Int → Int → Int) =
-    Λ α. i_Nat-Indexed_1@(Int → Int → Int) rd_Nat-Indexed_2
+    i_Nat-Indexed_1@(Int → Int → Int) rd_Nat-Indexed_2
   and rd_Nat-Indexed_4 : Nat-Indexed (Int → Int → Int → Int → Int) =
-    Λ α. i_Nat-Indexed_1@(Int → Int → Int → Int) rd_Nat-Indexed_3
-  in let x : ∀β [Nat-Indexed (Int → β)], β =
+    i_Nat-Indexed_1@(Int → Int → Int → Int) rd_Nat-Indexed_3
+  in let x : ∀α [Nat-Indexed (Int → α)], α =
+       Λ α.
+         fun d_Nat-Indexed_0 : Nat-Indexed (Int → α) =>
+           +-variadic@(Int → α) d_Nat-Indexed_0 11
+     and y : ∀β [Nat-Indexed (Int → Int → Int → β)], β =
        Λ β.
-         fun d_Nat-Indexed_0 : Nat-Indexed (Int → β) =>
-           +-variadic@(Int → β) d_Nat-Indexed_0 11
-     and y : ∀γ [Nat-Indexed (Int → Int → Int → γ)], γ =
+         fun d_Nat-Indexed_0 : Nat-Indexed (Int → Int → Int → β) =>
+           +-variadic@(Int → Int → Int → β) d_Nat-Indexed_0 1 2 3
+     and z : ∀γ [Nat-Indexed (Int → Int → Int → Int → γ)], γ =
        Λ γ.
-         fun d_Nat-Indexed_0 : Nat-Indexed (Int → Int → Int → γ) =>
-           +-variadic@(Int → Int → Int → γ) d_Nat-Indexed_0 1 2 3
-     and z : ∀δ [Nat-Indexed (Int → Int → Int → Int → δ)], δ =
-       Λ δ.
-         fun d_Nat-Indexed_0 : Nat-Indexed (Int → Int → Int → Int → δ) =>
-           +-variadic@(Int → Int → Int → Int → δ) d_Nat-Indexed_0 1 2 3 4
+         fun d_Nat-Indexed_0 : Nat-Indexed (Int → Int → Int → Int → γ) =>
+           +-variadic@(Int → Int → Int → Int → γ) d_Nat-Indexed_0 1 2 3 4
      in let _ : Unit = prInt (x@Int rd_Nat-Indexed_1)
-        in let _ : Unit = print " + "
+        in let _ : String = print " + "
            in let _ : Unit = prInt (y@Int rd_Nat-Indexed_3)
-              in let _ : Unit = print " + "
+              in let _ : String = print " + "
                  in let _ : Unit = prInt (z@Int rd_Nat-Indexed_4)
-                    in let _ : Unit = print " = "
+                    in let _ : String = print " = "
                        in add
                             (add (x@Int rd_Nat-Indexed_1)
                                (y@Int rd_Nat-Indexed_3))
@@ -51,7 +51,8 @@ let main : Int =
 
 let prInt#2/1 (η#3 : Int) : Unit = let ffi#4 : Unit = @pprint(#3) in ret #4
 
-let print#5/1 (η#6 : String) : Unit = let ffi#7 : Unit = @princ(#6) in ret #7
+let print#5/1 (η#6 : String) : String =
+  let ffi#7 : String = @princ(#6) in ret #7
 
 let i_Nat-Indexed_0#8/0 : Nat-Indexed Int =
   let fn#9 (x#10 : Int) : Int = ret #10
@@ -74,26 +75,26 @@ let main#25/0 : Int =
   let app#27 : Nat-Indexed (Int → Int → Int) = #12(#26)
   let app#28 : Nat-Indexed (Int → Int → Int → Int) = #12(#27)
   let app#29 : Nat-Indexed (Int → Int → Int → Int → Int) = #12(#28)
-  let fn#30 (d_Nat-Indexed_0#31 : Nat-Indexed (Int → β)) : β =
-    let app#32 : β = #21(#31)
-    let app#33 : β = #32(11) in ret #33
-  let fn#34 (d_Nat-Indexed_0#35 : Nat-Indexed (Int → Int → Int → γ)) : γ =
-    let app#36 : Int → Int → γ = #21(#35)
-    let app#37 : γ = #36(1, 2)
-    let app#38 : γ = #37(3) in ret #38
-  let fn#39 (d_Nat-Indexed_0#40 : Nat-Indexed (Int → Int → Int → Int → δ)) : δ =
-    let app#41 : Int → Int → Int → δ = #21(#40)
-    let app#42 : δ = #41(1, 2, 3)
-    let app#43 : δ = #42(4) in ret #43
+  let fn#30 (d_Nat-Indexed_0#31 : Nat-Indexed (Int → α)) : α =
+    let app#32 : α = #21(#31)
+    let app#33 : α = #32(11) in ret #33
+  let fn#34 (d_Nat-Indexed_0#35 : Nat-Indexed (Int → Int → Int → β)) : β =
+    let app#36 : Int → Int → β = #21(#35)
+    let app#37 : β = #36(1, 2)
+    let app#38 : β = #37(3) in ret #38
+  let fn#39 (d_Nat-Indexed_0#40 : Nat-Indexed (Int → Int → Int → Int → γ)) : γ =
+    let app#41 : Int → Int → Int → γ = #21(#40)
+    let app#42 : γ = #41(1, 2, 3)
+    let app#43 : γ = #42(4) in ret #43
   let app#44 : Int = #30(#26)
   let app#45 : Unit = #2(#44)
-  let app#46 : Unit = #5(" + ")
+  let app#46 : String = #5(" + ")
   let app#47 : Int = #34(#28)
   let app#48 : Unit = #2(#47)
-  let app#49 : Unit = #5(" + ")
+  let app#49 : String = #5(" + ")
   let app#50 : Int = #39(#29)
   let app#51 : Unit = #2(#50)
-  let app#52 : Unit = #5(" = ")
+  let app#52 : String = #5(" = ")
   let app#53 : Int = #30(#26)
   let app#54 : Int = #34(#28)
   let π#55 : Int = ADD(#53, #54)
@@ -107,23 +108,24 @@ let fn#59/3 (d_Nat-Indexed_0#13 : Nat-Indexed ρ, acc#15 : Int, x#16 : Int) : ρ
   let π#18 : Int = ADD(#15, #16)
   let app#19 : ρ = #13(#18) in ret #19
 
-let fn#60/1 (d_Nat-Indexed_0#31 : Nat-Indexed (Int → β)) : β =
-  let app#32 : β = #21(#31)
-  let app#33 : β = #32(11) in ret #33
+let fn#60/1 (d_Nat-Indexed_0#31 : Nat-Indexed (Int → α)) : α =
+  let app#32 : α = #21(#31)
+  let app#33 : α = #32(11) in ret #33
 
-let fn#61/1 (d_Nat-Indexed_0#35 : Nat-Indexed (Int → Int → Int → γ)) : γ =
-  let app#36 : Int → Int → γ = #21(#35)
-  let app#37 : γ = #36(1, 2)
-  let app#38 : γ = #37(3) in ret #38
+let fn#61/1 (d_Nat-Indexed_0#35 : Nat-Indexed (Int → Int → Int → β)) : β =
+  let app#36 : Int → Int → β = #21(#35)
+  let app#37 : β = #36(1, 2)
+  let app#38 : β = #37(3) in ret #38
 
-let fn#62/1 (d_Nat-Indexed_0#40 : Nat-Indexed (Int → Int → Int → Int → δ)) : δ =
-  let app#41 : Int → Int → Int → δ = #21(#40)
-  let app#42 : δ = #41(1, 2, 3)
-  let app#43 : δ = #42(4) in ret #43
+let fn#62/1 (d_Nat-Indexed_0#40 : Nat-Indexed (Int → Int → Int → Int → γ)) : γ =
+  let app#41 : Int → Int → Int → γ = #21(#40)
+  let app#42 : γ = #41(1, 2, 3)
+  let app#43 : γ = #42(4) in ret #43
 
 let prInt#2/1 (η#3 : Int) : Unit = let ffi#4 : Unit = @pprint(#3) in ret #4
 
-let print#5/1 (η#6 : String) : Unit = let ffi#7 : Unit = @princ(#6) in ret #7
+let print#5/1 (η#6 : String) : String =
+  let ffi#7 : String = @princ(#6) in ret #7
 
 let i_Nat-Indexed_0#8/0 : Nat-Indexed Int =
   let fn#9 : Int → Int = 𝐂⟦58⟧ in ret #9
@@ -141,13 +143,13 @@ let main#25/0 : Int =
   let app#29 : Nat-Indexed (Int → Int → Int → Int → Int) = #12(#28)
   let app#44 : Int = #60(#26)
   let app#45 : Unit = #2(#44)
-  let app#46 : Unit = #5(" + ")
+  let app#46 : String = #5(" + ")
   let app#47 : Int = #61(#28)
   let app#48 : Unit = #2(#47)
-  let app#49 : Unit = #5(" + ")
+  let app#49 : String = #5(" + ")
   let app#50 : Int = #62(#29)
   let app#51 : Unit = #2(#50)
-  let app#52 : Unit = #5(" = ")
+  let app#52 : String = #5(" = ")
   let app#53 : Int = #60(#26)
   let app#54 : Int = #61(#28)
   let π#55 : Int = ADD(#53, #54)
@@ -204,7 +206,7 @@ let main#25/0 : Int =
 
 (declaim (ftype (function (integer) null) |prInt-2|))
 
-(declaim (ftype (function (string) null) |print-5|))
+(declaim (ftype (function (string) string) |print-5|))
 
 (declaim (type integer |main-25|))
 

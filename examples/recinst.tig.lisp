@@ -5,12 +5,12 @@ let (::) : ∀α, α → List α → List α = Λ α. Cons@α
 let i_Functor_0 : Functor List =
   let rd_Functor_0 : Functor List = i_Functor_0
   in Functor@List
-       Λ a b.
-         fun f : a → b =>
-           fun ?x₀ : List a =>
+       Λ a₁ b₁.
+         fun f : a₁ → b₁ =>
+           fun ?x₀ : List a₁ =>
              match ?x₀ with
-             | Nil => Nil@b
-             | Cons x xs => Cons@b (f x) (rd_Functor_0[0, fmap]@List f xs)
+             | Nil => Nil@b₁
+             | Cons x xs => Cons@b₁ (f x) (rd_Functor_0[0, fmap]@List f xs)
 
 let main : Int =
   let rd_Functor_0 : Functor List = i_Functor_0

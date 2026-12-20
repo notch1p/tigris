@@ -85,7 +85,8 @@ partial def elaborate (Γsch : FEnv) (scope : DictScope) (blocked : Blocked) (Γ
                      <*> elaborate Γsch scope blocked Γfull t
                      <*> elaborate Γsch scope blocked Γfull e
   | .Var x tArgs ty =>
-    if x ∈ blocked then return .Var x ty
+    -- forgot to apply the instantiation args to local vars (applied now)
+    if x ∈ blocked then return tArgs.foldl FExpr.TyApp (.Var x ty)
     else
       match Γsch[x]? with
       | none => return .Var x ty
@@ -139,10 +140,7 @@ partial def elaborate (Γsch : FEnv) (scope : DictScope) (blocked : Blocked) (Γ
             others.foldlM (fun acc p => Helper.mkApp acc <$> elaborateDict Γsch scope p Γfull) projMono
           tArgs.foldl .TyApp <$> wrapPoly projWithDicts
   | .Fun p pTy body ty =>
-    -- a rank-n parameter binds a scheme and must be instantiated via TyApp in the body
-    let Γsch := match pTy with
-      | .TSch (.Forall vs ps t) => Γsch.insert p (.Forall vs ps t)
-      | _ => Γsch
+    -- a rank-n parameter is instantiated via TyApp in the body, from its uses' tArgs (see Var)
     (.Fun p pTy · ty) <$> elaborate Γsch scope (blocked.insert p) Γfull body
   | .Fix e ty | .Fixcomb e ty => (.Fix · ty) <$> elaborate Γsch scope blocked Γfull e
   | .App f a ty =>

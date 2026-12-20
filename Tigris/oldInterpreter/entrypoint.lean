@@ -3,7 +3,7 @@ import Tigris.typing.fexpr
 import Tigris.parsing.ptype
 import Tigris.typing.ttypes
 import Tigris.parsing.types
-import Tigris.oldInterpreter.types
+-- import Tigris.oldInterpreter.types
 namespace Parsing open Lexing Parser PType TopDecl
 
 def declaration : TParser σ TopDecl := first'

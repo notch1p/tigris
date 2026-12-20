@@ -1,0 +1,5 @@
+-- same as rigid-annot, through the rank-n annotation path (a nested forall),
+-- whose top-level binders used to be plain metavariables.
+type Boxed a = B a
+
+let x : forall m, (forall a, a -> a) -> m Int = fun f => B (f 1) -- must reject

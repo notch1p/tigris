@@ -2,12 +2,12 @@
 
 let i_Functor_0 : Functor (Λa. Maybe a) =
   Functor@Maybe
-    Λ a₁ b.
-      fun f : a₁ → b =>
-        fun ?x₀ : Maybe a₁ =>
+    Λ a₂ b₁.
+      fun f : a₂ → b₁ =>
+        fun ?x₀ : Maybe a₂ =>
           match ?x₀ with
-          | Some x => Some@b (f x)
-          | None => None@b
+          | Some x => Some@b₁ (f x)
+          | None => None@b₁
 
 let main : Maybe Int =
   let rd_Functor_0 : Functor Maybe = i_Functor_0

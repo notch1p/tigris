@@ -1,0 +1,13 @@
+class Sh a where
+  sh : a -> Int
+
+instance Sh Int where
+  sh x = x
+
+-- the inner group's wanted Sh a is about f's parameter: it belongs in f's scheme,
+-- f : forall a [Sh a], a -> Int (it used to be dropped, leaving the call stuck).
+let f y =
+  let z = sh y
+  z
+
+let main = f 1

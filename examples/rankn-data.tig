@@ -1,0 +1,21 @@
+-- Polytypes inside data. From pure syntactic rules.
+
+type List a = Nil | Cons a (List a)
+abbrev IdArrow = forall a, a -> a
+let id x = x
+
+-- manual impredicative instantiation
+let consP : IdArrow -> List IdArrow -> List IdArrow = Cons
+
+let p : IdArrow * Int = (fun x => x, 1)
+
+let both : IdArrow * Int -> Int * Bool = fun q =>
+  match q with
+  | (g, n) => (g n, g true)
+
+let firstBoth : List IdArrow -> Int * Bool = fun l =>
+  match l with
+  | Cons g _ => (g 1, g true)
+  | Nil => (0, false)
+
+let main = (both p, firstBoth (consP id Nil))

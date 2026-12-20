@@ -1,6 +1,7 @@
 ;; == System F IR ==
 
-let i_Functor_0 : Functor (Λa. a) = Functor@(Λa. a) Λ a₁ b. fun f : a₁ → b => f
+let i_Functor_0 : Functor (Λa. a) =
+  Functor@(Λa. a) Λ a₂ b₁. fun f : a₂ → b₁ => f
 
 let main : Int × Int =
   let rd_Functor_0 : Functor (Λa. a) = i_Functor_0

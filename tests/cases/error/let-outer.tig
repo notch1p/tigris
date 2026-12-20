@@ -1,0 +1,7 @@
+-- y ~ Int only exists in the inner let group, whose constraints are
+-- consumed after generalizing z; it has to reach the outer pool.
+let bad = fun y =>
+  let z = y + 1
+  if y then z else 0 -- must reject
+
+let main = bad true

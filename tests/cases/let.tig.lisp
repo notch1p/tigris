@@ -3,9 +3,9 @@
 let id : ∀α, α → α = Λ α. fun x : α => x
 
 let f : (∀a, a → a) → Int × Bool =
-  fun x : ∀a, a → a => let y : ∀α, α → α = Λ α. x in ⟨y@Int 1, y@Bool true⟩
+  fun x : ∀a, a → a => let y : ∀α, α → α = Λ α. x@α in ⟨y@Int 1, y@Bool true⟩
 
-let main : Int × Bool = f id@?m.1
+let main : Int × Bool = f Λ a₁. id@a₁
 ;; == Runtime ==
 (load "runtime.lisp")
 

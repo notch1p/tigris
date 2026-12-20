@@ -4,6 +4,7 @@ import Tigris.typing.exhaust
 import Tigris.typing.scc
 import Tigris.typing.kinds
 import Tigris.typing.freshen
+import Std.WP
 
 namespace ConstraintInfer open MLType Rewritable Pattern Expr
 
@@ -29,16 +30,41 @@ in instance : Std.ToFormat $ List (Nat × Pred) where
 in instance : Std.ToFormat Subst where
   format xs :=
     sbracket (xs.foldl (fun acc tv ty => acc ++ Std.Format.paren (format tv ++ " ↦ " ++ format ty) ++ "," ++ line ) nil)
-abbrev Rigids := Std.TreeSet TV
+
+/--
+  proper skolems with levels. Skolems are introducted by checking C-(Skol,Ascribe).
+-/
+structure Skolem where
+  id  : Nat
+  /-- the type it resolves to -/
+  out : MLType
+  lo  : Nat
+  hi  : Nat
+deriving Inhabited
+
+/-- the first mv created outside a skolem's scope and solved to a type mentioning it,
+with that type. GHC's level check (see underSkolems). -/
+def skolemLeak (chk : List Skolem) (sub : Subst) (solved : MLType -> MLType) : Option (TV × MLType) := do
+  unless chk.isEmpty do
+    for s in sub do
+      let (v@(.mv j _), _) := s | continue
+      let outside := chk.filter fun sk => j < sk.lo || sk.hi <= j
+      if outside.isEmpty then break
+      else
+        let t := solved $ .TVar v
+        if outside.any fun {id,..} => occursT (.sk id) t
+        then return (v, t)
+        else break
+  none
 
 structure CState where
   next                  := nat_lit 0
   nextEv                := nat_lit 0
   cst : List Constraint := []
   log : Logger          := ""
-  rTV : Rigids          := ∅
-  rTVs : List Rigids    := []
   ke  : KindEnv         := ∅
+  /-- stack of skolems from checking. See underSkolems. -/
+  chk : List Skolem     := []
 deriving Inhabited
 
 /-- wanted-pool solve result -/
@@ -57,14 +83,12 @@ local instance : MonadLift (Except TypingError) (InferC σ) where
   | .ok res => return res
 variable {σ}
 
-@[inline] def fresh : InferC σ MLType := do
-  let n <- modifyGet fun ctx@{next,..} => (next, {ctx with next := next + 1})
-  pure $ TVar (.mv n)
+@[inline, always_inline] def fresh : InferC σ MLType :=
+  modifyGet fun ctx@{next,..} => (TVar (.mv next), {ctx with next := next + 1})
 
-@[inline] def freshEvidence (p : Pred) : InferC σ Nat := do
-  let n <- modifyGet fun st =>
-    (st.nextEv, {st with nextEv := st.nextEv + 1, cst := .pr st.nextEv p :: st.cst})
-  return n
+@[inline, always_inline] def freshEvidence (p : Pred) : InferC σ Nat :=
+  modifyGet fun st => (st.nextEv, {st with nextEv := st.nextEv + 1
+                                           cst := .pr st.nextEv p :: st.cst})
 
 /-- rule Inst1, implements |-ᵢ in inference mode. See also comments above checkExpr.
 binds the scheme's quantified vars to fresh mvs, registers the ctx preds as
@@ -92,18 +116,48 @@ def elimForall : MLType -> InferC σ MLType
   | .TSch sch => Prod.fst <$> instantiate sch
   | t => return t
 
+/-- elimForall at an inference premise, keeping the instantiation of a variable of
+polytype (a mono scheme whose body is a TSch) in its tArgs,
+so that the F stage applies them. Other variables (e.g. methods) already carry theirs. -/
+def elimForallTE : TExpr -> MLType -> InferC σ (TExpr × MLType)
+  | .Var x [] _, .TSch sch => do
+    let (t, tArgs, _) <- instantiate sch
+    return (.Var x tArgs t, t)
+  | te, t => (te, ·) <$> elimForall t
+
 @[inline] def addEq (t₁ t₂ : MLType) : InferC σ Unit := do
   modify fun st@{cst,..} => {st with cst := .eq t₁ t₂ :: cst}
 
-@[inline] def pushRigid (vs : List TV) : InferC σ Unit :=
-  let s := vs.foldl .insert ∅
-  modify fun st => {st with rTV := st.rTV ∪ s, rTVs := s :: st.rTVs}
+/-- Runs the check kont k under fresh rigid skolems for the binders vs (every skolemization
+gets its own), given the binder |-> skolem subst and the skolem ids, in order.
 
-@[inline] def popRigid : InferC σ Unit := do
-  modify fun st =>
-    match st.rTVs with
-    | s :: rest => {st with rTV := st.rTV \ s, rTVs := rest}
-    | []        => st
+The check respects the scope of the skolem. No mv created outside it may solve to a type
+mentioning them. The mvs created during k are exactly ?m.lo ... ?m.(hi - 1).
+Each ?sk.n is recorded in chk with that range and (out v n),
+the type replacing it in the TExpr once solved (binder v);
+both are dealt with at the end of the enclosing let group (see inferGroup).
+
+This replaces the rigid set of lambda/pattern-bound vars,
+which only guarded the rank-1 Ascribe's local Spec solve.
+See also GHC (TcLevel).
+-/
+def underSkolems (vs : List TV) (out : TV -> Nat -> MLType) (k : Subst -> List Nat -> InferC σ α)
+  : InferC σ α := do
+  let (skSub, ns) <- vs.foldrM (init := (∅, [])) fun v (s, ns) => do
+    let TVar (.mv n _) <- fresh | unreachable!
+    return (s.insert v (TVar (.sk n)), n :: ns)
+
+  let lo <- get <&> (·.next)
+  let r <- k skSub ns
+  let hi <- get <&> (·.next)
+  modify fun st => {st with chk := List.zipWith (fun v n => ⟨n, out v n, lo, hi⟩) vs ns
+                                ++ st.chk}
+  return r
+
+@[inline] def userName? : TV -> Option String
+  | .mv _ nm => nm
+  | .named s => some s
+  | _ => none
 
 private def bindTV (a : TV) (t : MLType) : Except TypingError Subst :=
   if t == TVar a then pure ∅
@@ -317,10 +371,19 @@ refineStep (Monad ?m) throws NoSynthesize since we are checking the instance bei
 Although it is clear that ?m := StateM ?sk since that is what the user writes,
 the solution to ?m isn't seen by inner applications since that arises from
 the outermost ascription (refer to inferInstance* for why that is the case).
+
+------- untrue -------
 Thus, we use a flag `bestEffot` to toggle the behavior: instead of reporting the first
 unsolved equation, we solve what we can and returns the partial substs and the leftover
 preds so that Ascribe branch's two local solves can use it. Since their equations are
 non-consuming, the outer pool solves the whole leftovers, which contains ?m |-> StateM ?sk.
+---------------------- see below
+
+Those two local solves and the flag are gone. The best-effort Skol solve dropped its
+leftovers, so a failing check against the annotation's skolems was never reported
+(B 1 : ∀m, m Int solved m |-> Boxed). The check now goes to the pool like any other
+equation (see Ascribe), where the outer ascription pins ?m before the end, so statem
+needs no lax mode either. bestEffort remains for solvePure (inferGroup's first phase).
 
 Decidability. Table resolution with ground predicates (canonical) is decidable, as is done in SysF elab. see also
 > Selsam D. et al "Tabled typeclass resolution."
@@ -389,13 +452,8 @@ private def mkSkol := MLType.TVar ∘ .sk ∘ TV.id
 touch them. Cf. MLType.unSkolem in ttypes. -/
 def rigidize (tvs : Std.TreeSet TV) : Subst := tvs.foldl (fun s v => s.insert v (mkSkol v)) ∅
 @[inherit_doc rigidize] def rigidize'(tvs : List TV) : Subst := tvs.foldl (fun s v => s.insert v (mkSkol v)) ∅
-attribute [inline] rigidize rigidize' mkSkol
-
-def skolemizeTSch : MLType -> Except TypingError MLType
-  | .TSch (.Forall tvs _ t) => return apply (rigidize' tvs) t
-  | t => throw (.Impossible s!"skolemizeTSch: expected TSch but got {repr t}")
-
-@[inline] def extend (Γ : Env) (x : String) (sch : Scheme) : Env := {Γ with E := Γ.E.insert x sch}
+def extend (Γ : Env) (x : String) (sch : Scheme) : Env := {Γ with E := Γ.E.insert x sch}
+attribute [inline] rigidize rigidize' mkSkol extend
 
 def generalize (Γ : Env) (t : MLType) (res : List Pred) : Scheme :=
   let envFV := fv Γ
@@ -413,6 +471,27 @@ def generalize (Γ : Env) (t : MLType) (res : List Pred) : Scheme :=
   let ctx := res.filter keep |>.rmDup
   .Forall qs ctx t
 
+/-- match (oneway) a constructor's instantiated result type T ?a₁ .. ?aₙ (fresh ?aᵢ)
+against a known scrutinee type T σ₁ .. σₙ: ?aᵢ |-> σᵢ, polytypes as-is. Empty when the
+scrutinee's type is not (syntactically) known yet. -/
+def matchCtorRes : MLType -> MLType -> Subst
+  | .TApp h as, .TApp h' as' =>
+    if h == h' && as.length == as'.length then
+      List.foldl2 (fun s a σ => match a with | .TVar v => s.insert v σ | _ => s) ∅ as as'
+    else ∅
+  | _, _ => ∅
+
+/-
+Patterns are checked against the scrutinee's type expt.
+Polytype expt is instantiated first (Inst1, at the top of a provided type),
+the fields are matched arg-by-arg when expt is prod/ctor shape
+polytype args are matched as-is.
+
+expt not known yet goes to the pool as an equation. Even if it solves to a polytype later,
+the branch can't know that (no quicklook) i.e. (g : ?a at its uses).
+
+see C-Prod, GHC (matchExpectedTyConApp).
+-/
 partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env × Array (String × MLType))
   | PWild => return (Γ, #[])
   | PVar x => return (extend Γ x (.Forall [] [] expt), #[(x, expt)])
@@ -421,8 +500,13 @@ partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env 
   | PConst (.PStr _) => addEq expt tString $> (Γ, #[])
   | PConst (.PUnit) => addEq expt tUnit $> (Γ, #[])
   | PProd' p q => do
-    let a <- fresh let b <- fresh
-    addEq expt (a ×'' b)
+    let (a, b) <- elimForall expt >>= fun
+      | a ×'' b => pure (a, b)
+      | expt => do
+        let a <- fresh
+        let b <- fresh
+        addEq expt (a ×'' b)
+        pure (a, b)
     let (Γ₁, bs₁) <- inferPattern Γ a p
     let (Γ₂, bs₂) <- inferPattern Γ₁ b q
     return (Γ₂, bs₁ ++ bs₂)
@@ -430,6 +514,7 @@ partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env 
     match Γ.E[cname]? with
     | none => throw (.Undefined cname)
     | some sch =>
+      let expt <- elimForall expt
       let (ctorTy, _, _) <- instantiate sch
       let rec peel (acc : Array MLType)
         | .TSch (.Forall _ _ t) => peel acc t
@@ -450,7 +535,10 @@ partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env 
         throw $ .Impossible
           s!"constructor {cname}: declared arity {expectedArity} disagrees \
              with arrow-peeled arity {argTys.size} from its scheme"
-      addEq expt resTy
+      -- known expt fixes the ctor and its fields' type instantiation
+      let known := matchCtorRes resTy expt
+      let argTys := apply known argTys
+      addEq expt (apply known resTy)
       Array.foldlM2 (fun (Γ, bound) ty arg => do
         let (Γ, bs) <- inferPattern Γ ty arg
         return (Γ, bound ++ bs))
@@ -495,21 +583,41 @@ partial def checkExpr (Γ : Env) (exp : MLType) (e : Expr)
   : InferC σ (TExpr × MLType × List Pred) := do
   match exp with
   | .TSch (.Forall vs ps body) => -- Also the Skol rule
-    if ps.isEmpty then checkExpr Γ (apply (rigidize' vs) body) e
+    if ps.isEmpty then do
+      let rn v n := TVar (.mv n (userName? v)) -- ?sk.n |-> ?m.n
+      underSkolems vs rn fun skSub ns => do -- fresh skolems
+        let ren : Subst := List.foldl2 (fun s v n => s.insert v (rn v n)) ∅ vs ns
+        let (te, _, p) <- checkExpr Γ (apply skSub body) e
+        let σ := TSch (.Forall (List.zipWith (fun v n => .mv n (userName? v)) vs ns) [] (apply ren body))
+        return (.Ascribe te σ, σ, p)
     else throw .NoRankN
   | _ =>
     match exp, e with
     | a ->' b, Fun x e => do
-      -- abs2 (raw binding): the domain is bound as-is; a free MV stays mono
+      -- the domain is bound as-is (free mvs stay that way). See Abs2
       let sch : Scheme <- match a with
         | .TSch (.Forall vs ps t) =>
           if ps.isEmpty then pure (.Forall vs [] t) else throw TypingError.NoRankN
         | t => pure (.Forall [] [] t)
       let (tBody, tB, pB) <- checkExpr (extend Γ x sch) b e
       return (.Fun x a tBody (a ->' tB), a ->' tB, pB)
+    | a ×'' b, Prod' e₁ e₂ => do
+      /- Since the intro rule for prod is purely syntactic, we simply check
+         all components one-by-one is checked against its own type.
+         (This needs no polytype-valued mv, hence no impredicativity)
+         (Previously it is inferred then equated which fails)
+
+          Γ |- p <== t₁ | C₁   Γ |- q <== t₂ | C₂
+          --------------------------------------- C-Prod
+          Γ |- (p, q) <== t₁ × t₂ | C₁, C₂
+
+         Ref from AI: GHC's tuple rule: matchExpectedTyConApp then tcCheckPolyExpr component-wise. -/
+      let (tE₁, t₁, p₁) <- checkExpr Γ a e₁
+      let (tE₂, t₂, p₂) <- checkExpr Γ b e₂
+      return (.Prod' tE₁ tE₂ (t₁ ×'' t₂), t₁ ×'' t₂, p₁ ++ p₂)
     | _, _ => do
       let (te, t, p) <- inferExpr Γ e
-      let t <- elimForall t
+      let (te, t) <- elimForallTE te t
       addEq t exp -- subsumption unify for rank-n
       return (.Ascribe te exp, exp, p)
 
@@ -528,11 +636,9 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
   | CUnit => return (.CUnit tUnit, tUnit, [])
 
   | Fun x body => do
-    let tv@(TVar tv') <- fresh | unreachable!
+    let tv <- fresh
     let Γ := extend Γ x (.Forall [] [] tv)
-    pushRigid [tv']
     let (tBody, tB, pB) <- inferExpr Γ body
-    popRigid
     let fnTy := tv ->' tB
     return (.Fun x tv tBody fnTy, fnTy, pB)
 
@@ -554,7 +660,7 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
 
   | App e₁ e₂ => do
     let (tE₁, t₁, p₁) <- inferExpr Γ e₁
-    let t₁ <- elimForall t₁
+    let (tE₁, t₁) <- elimForallTE tE₁ t₁
     match t₁ with
     | a ->' b => do
       /-                |-ᵢ t₁
@@ -607,73 +713,42 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
 
   | Match discr br => inferMatch Γ discr br
 
-  | Ascribe e sch@(.TSch $ .Forall vs ps t) =>
-    if containsTSch t then do
-      /- rank-n annotation (the let-annotation parser wraps every annotation
-         in a top TSch, so `(forall a, ...) -> ...` lands here with a nested
-         TSch in the body): check mode -- the paper's annot/checkSigma. The
-         top-level context is evidenced; nested contexts are rejected by
-         checkExpr.
+  | Ascribe e (.TSch $ .Forall vs ps t) => do
+    /- an annotation (let-annotation parser wraps all polys in a top TSch):
+       check mode -- the paper's annot/checkSigma, rank-1 or not.
 
-          tvs ∉ fv Γ;  pr(σ) = ∀tvs, ρ;  Γ |- t <== ρ
-          ------------------------------------------- Gen2
-          Γ |-ₚ t <== σ
+        sk fresh;  Γ |- e <== ρ[tvs |-> sk];  sk ∉ Γ
+        ------------------------------------------- Gen2
+        Γ |-ₚ e <== ∀tvs, ρ
 
-          Γ |-ₚ t <== α;  |-ᵢ α <= ρ
-          ------------------------- Annot
-          Γ |- (t : α) : ρ
+        Γ |-ₚ e <== σ;  |-ᵢ σ ==> ρ'
+        ---------------------------- Annot
+        Γ |- (e : σ) : ρ'
 
-          NOTE: parenthesized formula (x : α) is type ascription. not a judgement.
+       NOTE: parenthesized formula (x : α) is type ascription syntax. not a judgement.
+       See also underSkolems.
 
-          The pr (prenex conversion, floating foralls) is
-          the coercion counterpart of its deep skolemization (|-dsk)
-          Since we don't do deep skolemization (lambda parameters bind their raw domain,
-          other positions unify structurally), so nothing is floated and no pr is needed.
-          Thus ∀a b, a -> b -> b ≅/≅ ∀a, a -> ∀b, b -> b, in our unification -- and no,
-          it's not because of value restriction since we don't have that either,
-          we just don't allow that isomorphism _HERE_ (nor in unification, which
-          never instantiates).
-      -/
-      let sub <- vs.foldlM (Std.TreeMap.insert · · <$> fresh) ∅
-      for p in ps do () <$ freshEvidence (apply sub p)
-      let (te, _, p) <- checkExpr Γ (apply sub t) e
-      return (.Ascribe te sch, apply sub t, p)
-    else do
-      let (te, teTy, preds) <- inferExpr Γ e
-      let teMono <- elimForall teTy
-      let sub <- vs.foldlM (Std.TreeMap.insert · · <$> fresh) (∅ : Subst)
-      let inst := apply sub t
+       This replaces the double best-effort solveAll (Spec against the instance in the
+       pool, Skol against the skolems only locally) since the local Skol's leftovers were
+       dropped, so the annotation's forall was never actually rigid.
 
-      let (cs₀, rigid) <- get <&> fun st => (st.cst, st.rTV)
-      let {ke, next,..} <- get
-      /-
-        Below the two solveAll implements the judgement |-ₛₕ σ <= σ'
-         |-ₛₕ ρ₁[sub*] <= ρ₂
-         -------------------------- Spec
-         |-ₛₕ ∀(dom sub)*, ρ₁ <= ρ₂
-      -/
-      match solveAllWith (bestEffort := true) (refine := true) Γ ke next $ .eq teMono inst :: cs₀
-      with
-      | .error err => throw err
-      | .ok {sub, ke, next, ..} =>
-        modify ({· with ke, next})
-        if sub.any (fun tv rhs => tv ∈ rigid && rhs != MLType.TVar tv)
-        then throw (.NoUnify teMono inst)
-        else addEq teMono inst
-
-      ps.forM fun p => () <$ freshEvidence (apply sub p)
-
-      let skTy <- skolemizeTSch sch
-      let {ke, next,..} <- get
-      /-
-         tvs ∉ fv σ;  |-ₛₕ σ <= ρ
-         ------------------------ Skol
-         |-ₛₕ σ <= ∀ tvs. ρ
-      -/
-      match solveAllWith (bestEffort := true) (refine := true) Γ ke next (.eq teMono skTy :: cs₀)
-      with
-      | .error err => throw err
-      | .ok {ke, next, ..} => (.Ascribe te sch, inst, preds) <$ modify ({· with ke, next})
+       The pr (prenex conversion, floating foralls) is
+       the coercion counterpart of its deep skolemization (|-dsk)
+       Since we don't do deep skolemization (lambda parameters bind their raw domain,
+       other positions unify structurally), so nothing is floated and no pr is needed.
+       Thus ∀a b, a -> b -> b ≅/≅ ∀a, a -> ∀b, b -> b, in our unification -- and no,
+       it's not because of value restriction since we don't have that either,
+       we just don't allow that isomorphism _HERE_ (nor in unification, which
+       never instantiates).
+    -/
+    let inst : Subst <- vs.foldlM (fun s v => s.insert v <$> fresh) ∅
+    let (te, _, p) <- underSkolems vs (fun v _ => apply inst (TVar v)) fun skSub _ =>
+      checkExpr Γ (apply skSub t) e
+    for q in ps do () <$ freshEvidence (apply inst q)
+    let ty := apply inst t
+    -- an Ascribe of a TSch means Λ to the F stage; a TSch body already carries its own
+    if ty matches .TSch .. then return (te, ty, p)
+    else return (.Ascribe te ty, ty, p)
 
   | Ascribe e ty =>
     if containsTSch ty then do -- the TSch branch above keeps its wanted-pool structure
@@ -701,6 +776,7 @@ which, was processed first in the previous version of `inferLet`.
 partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
   : InferC σ (Env × Array (String × Scheme × TExpr)) := do
   let startCs <- get <&> (·.cst.length)
+  let startChk <- get <&> (·.chk.length)
   let (recs, nonrecs) := binds.partition $ isRecRhs ∘ Prod.snd
   let (Γrec, recTyVars) <-
     recs.foldlM (init := (Γ, show Std.HashMap String MLType from ∅))
@@ -726,7 +802,8 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
 
   let csAll <- get <&> (·.cst)
   let localCs := csAll.take (csAll.length - startCs)
-  let {ke, next,..} <- get
+  let {ke, next, chk, ..} <- get
+  let localChk := chk.take (chk.length - startChk)
 
   /- GHC's simplifyInfer adapted to the deferred pool. It is simplified because
      we don't have eager instance rules (Cf. hkt-dict-parametricity.tig & hkt-eager-specialize.tig)
@@ -761,30 +838,81 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
         directly synthesizes C Id instead of using the dict parameter (not even there
         in the program since the goal is erroneously solved already)
      4. Previously an implicit assumption is that re-solving constraints is harmless
-        thanks to the views. Now that's unsound. -/
+        thanks to the views. Now that's unsound.
+
+     Consuming them must not lose information for the enclosing scope: the outer
+     vars (fv Γ) may be solved here, e.g.
+
+       let bad = fun y => let z = y + 1 in if y then z else 0
+
+     where y ~ Int only exists in z's group (it used to typecheck, with y : Bool) and wanteds
+     may be left on them. We hand them back to the pool where each outer var's solution becomes an equation, and the wanteds
+     whose vars are all outer. For the same reason, generalization (and step 2) must use
+     [sub]Γ: in fun y => let g x = y x in (g 1, g true), g's vars are y's after solving
+     (generalizing them gave f : ∀α β γ, α -> β × γ).
+
+     Finally, the level check of the skolems introduced by checking in this group (see
+     underSkolems): no mv from outside a skolem's scope may mention it once solved. We check the
+     group's types and the outer vars first for more readable error messages. -/
   let ⟨sub₁, ke, next, wants₁, leftEqs₁⟩ <- solvePure Γ ke next localCs
   let trs := Array.seq2 (Prod.fst ∘ .snd ∘ .snd) tyRec tyNon
   let resFV := Array.foldl (· ∪ fv ·) ∅ $ apply sub₁ trs
   let predFV := wants₁.foldl (· ∪ fv ·.snd) ∅
   let eqFV := leftEqs₁.foldl (fun acc (t, u) => acc ∪ fv t ∪ fv u) ∅
-  let rigidSub := rigidize $ ((resFV ∩ predFV) \ fv Γ) \ eqFV
-  let cs₂ := apply rigidSub localCs
+  let rigidTVs := ((resFV ∩ predFV) \ fv (apply sub₁ Γ)) \ eqFV
+  let cs₂ := apply (rigidize rigidTVs) localCs
   match solveAll Γ ke next cs₂ with
   | .error err => throw err
   | .ok {sub, ke, next, wants, ..} =>
-    -- manually consume (drop, really) and modify the state to avoid outer solveAll
-    -- re-solving the group's original/unskolemized constraints which otherwise
-    -- defeats the hard work that has been done (to the local copy cs₂) here.
+    -- undo step 2 (the exact inverse of rigidize, unlike unSkolem it leaves other skolems alone)
+    let undo : Subst := rigidTVs.foldl (fun s v => s.insert (.sk v.id) (TVar v)) ∅
+    let solved (t : MLType) := apply undo $ apply sub t
+    -- the group's checking skolems, replaced once solved
+    let repl : Subst := localChk.foldl (fun s {id, out,..} => s.insert (.sk id) out) ∅
+    let finalP (p : Pred) := apply undo $ apply sub $ apply repl $ apply sub p
+    let finalTE (te : TExpr) := (apply sub $ apply sub te |>.mapTypes (apply repl) (apply repl))
+                             |>.mapTypes (apply undo) (apply undo)
+    let escapes t := localChk.any fun {id,..} => occursT (.sk id) t
+
+    for (n, _, ty, _) in tyRec do
+      if escapes $ solved ty
+      then throw $ .SkolemEscape s!"the type of {n}" $ solved ty
+    for (n, _, ty, _) in tyNon do
+      if escapes $ solved ty
+      then throw $ .SkolemEscape s!"the type of {n}" $ solved ty
+
+    let outer := fv Γ
+
+    for v in outer do
+      if escapes $ solved $ TVar v
+      then throw $ .SkolemEscape s!"the type variable {v}" $ solved $ TVar v
+
+    if let some (v, t) := skolemLeak localChk sub solved then
+      throw $ .SkolemEscape s!"the type variable {v}" t
+
+    -- consume the group's constraints (they are re-solved nowhere else) and hand back
+    -- the relevant information to enclosing scope.
     modify fun st => {st with ke, next, cst := st.cst.drop (st.cst.length - startCs)}
+
+    for v in outer do
+      let t := solved $ TVar v
+      if t != TVar v then addEq (TVar v) t
+
+    let envFV := fv $ apply undo $ apply sub Γ
+
+    for (eid, p) in wants do
+      let p := finalP p
+      let pfv := fv p
+      if !pfv.isEmpty && pfv.all (· ∈ envFV) then
+        modify fun st => {st with cst := .pr eid p :: st.cst}
 
     let predsFor evStart evEnd :=
       wants.foldr (init := []) fun (eid, p) acc =>
         if evStart <= eid && eid < evEnd
-        then unSkolemP (apply sub p) :: acc else acc
-    let gen := fun (Γ, bindsTyped) (n, te, ty, ps, l, r) =>
-      let ty := unSkolem $ apply sub ty
-      let sch := generalize Γ ty $ ps.map (unSkolemP ∘ apply sub) ++ predsFor l r
-      (extend Γ n sch, bindsTyped.push (n, sch, (apply sub te) |>.mapTypes unSkolem unSkolemS))
+        then finalP p :: acc else acc
+    let gen := fun (Γacc, bindsTyped) (n, te, ty, ps, l, r) =>
+      let sch := generalize (apply undo $ apply sub Γacc) (solved ty) $ ps.map finalP ++ predsFor l r
+      (extend Γacc n sch, bindsTyped.push (n, sch, finalTE te))
 
     return Array.seq2fold gen (Γ, #[]) tyRec tyNon
 
@@ -792,7 +920,7 @@ partial def inferLet (Γ : Env) (binds : Array (String × Expr)) (body : Expr)
   : InferC σ (TExpr × MLType × List Pred) := do
   -- process strongly-connected components in dependency order; flat, topo-ordered
   let (Γ, bindsTyped) <-
-    (depOrder binds).foldlM (init := (Γ, #[])) fun (Γ, acc) grp => do
+    depOrder binds |>.foldlM (init := (Γ, #[])) fun (Γ, acc) grp => do
       let (Γ, bt) <- inferGroup Γ grp
       return (Γ, acc ++ bt)
   let (tBody, tB, pB) <- inferExpr Γ body
@@ -811,20 +939,11 @@ partial def inferMatch (Γ : Env) (discr : Array Expr) (br : Array (Array Patter
     fun (typedBrs, predsAll) (ps, rhs) => do
       let pss := ps.size
       if pss != ds then
-        throw (.InvalidPat s!"expected {ds} patterns instead got {pss}")
-      let (Γ, bound) <-
-        pss.foldM (init := (Γ, #[])) fun i _ (Γacc, accBs) => do
-          let (Γnext, bs) <- inferPattern Γacc discrTys[i]! ps[i]
-          return (Γnext, accBs ++ bs)
-      let rigidsBr : List TV :=
-        bound.foldl (init := []) fun acc (_, ty) =>
-          fv ty |>.foldr (fun s a => if s.tv? then s :: a else a) acc
-      pushRigid rigidsBr
---      let Γ <-
---        pss.foldM (init := Γ)
---          fun i _ Γ => Prod.fst <$> inferPattern Γ discrTys[i]! ps[i]
+        throw $ .InvalidPat s!"expected {ds} patterns instead got {pss}"
+      let Γ <-
+        pss.foldM (init := Γ)
+          fun i _ Γ => Prod.fst <$> inferPattern Γ discrTys[i]! ps[i]
       let (tRhs, tR, pR) <- inferExpr Γ rhs
-      popRigid
       addEq tR tv
       return (typedBrs.push (ps, tRhs), predsAll ++ pR)
     return (.Match discrTyped typedBrs tv none #[], tv, predsAll)
@@ -858,15 +977,23 @@ partial def expandExpr (E : Env) : Expr -> Expr
 def runInferConstraintT (e : Expr) (Γ : Env) : Except TypingError (TExpr × Scheme × Logger × Nat) :=
   match runInfer1 with
   | .error err => .error err
-  | .ok ((te, ty, preds), {log,cst,ke,next,..}) =>
+  | .ok ((te, ty, preds), {log,cst,ke,next,chk,..}) =>
     match solveAll Γ ke next cst with
     | .error err => .error err
     | .ok {sub, next, wants, ..} =>
-      let te := apply sub te
+      -- the checking skolems outside any let group, as in inferGroup
+      let repl : Subst := chk.foldl (fun s {id, out,..} => s.insert (.sk id) out) ∅
       let ty := apply sub ty
-      let ps := preds ++ wants.map (apply sub ∘ Prod.snd)
-      let sch := generalize Γ ty ps
-      .ok (te, sch, log, next)
+      if chk.any fun {id,..} => occursT (.sk id) ty
+      then .error $ .SkolemEscape "the type of the expression" ty
+      else
+        if let some (v, t) := skolemLeak chk sub $ apply sub
+        then .error $ .SkolemEscape s!"the type variable {v}" t
+        else
+          let te := apply sub $ apply sub te |>.mapTypes (apply repl) (apply repl)
+          let ps := List.seq2map (apply sub ∘ apply repl ∘ apply sub) preds $ wants.map Prod.snd
+          let sch := generalize Γ ty ps
+          .ok (te, sch, log, next)
 where runInfer1 :=
   runEST fun σ =>
     (show InferC σ $ TExpr × MLType × List Pred from do

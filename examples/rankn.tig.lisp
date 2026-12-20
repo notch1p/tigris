@@ -2,9 +2,9 @@
 
 let id : ∀α, α → α = Λ α. fun x : α => x
 
-let f : (∀a, a → a) → Int × Bool = fun x : ∀a, a → a => ⟨x 1, x true⟩
+let f : (∀a, a → a) → Int × Bool = fun x : ∀a, a → a => ⟨x@Int 1, x@Bool true⟩
 
-let main : Int × Bool = f id@?m.1
+let main : Int × Bool = f Λ a₁. id@a₁
 ;; == Runtime ==
 (load "runtime.lisp")
 

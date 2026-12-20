@@ -98,7 +98,7 @@ def resolveBareRecord (fs : Array $ String × Expr) : TParser σ Expr := do
   match cand with
   | [(ty, _)] => reorderRecord ty fs
   | [] => error "no record type matches the given field set\n" *> throwUnexpected
-  | %[(ty, _) | _] => warn
+  | (ty, _) :: _ => warn
     s!"ambiguous record literal (using default '{ty}'), consider adding type ascription;\n\
        as we currently do not have type-directed parsing.\n\
        candidates are {cand}\n" *> reorderRecord ty fs

@@ -106,6 +106,14 @@ def main (fs : List String) : IO Unit := do
           let (fe, _) <- runInfer1F (.Var inst (vs.map MLType.TVar) headTy) sch es.E |> IO.ofExcept
           println! format fe
       catch e => println! e
+    else if buf.startsWith "#e" then
+      let fp := strip buf |>.split ' ' |>.toStringArray
+      try
+        let some editor <- (· <|> ·) <$> getEnv "VISUAL" <*> getEnv "EDITOR"
+                        | throwServerError "env $EDITOR has not been set"
+        let p <- Process.spawn {cmd := editor, args := fp}
+        () <$ p.wait
+      catch e => println! Logging.error $ toString e
     else if buf.startsWith "#d" then
       let sbuf := strip buf
       let query :=

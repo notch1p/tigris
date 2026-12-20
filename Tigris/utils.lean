@@ -111,6 +111,10 @@ def List.all2 (pred : α -> β -> Bool) : List α -> List β -> Bool
     if pred a b then as.all2 pred bs else false
   | _, _ => false
 
+def List.seq2map (f : α -> β) : List α -> List α -> List β
+  | [], bs => bs.map f
+  | a :: as, bs => f a :: seq2map f as bs
+
 def List.foldlM2 [Monad m] (f : γ -> α -> β -> m γ) (init : γ)
   : (xs : List α) -> (ys : List β) -> m γ
   | x :: xs, y :: ys => (f init x y) >>= (foldlM2 f · xs ys)

@@ -114,6 +114,7 @@ inductive TypingError
   | Impossible (s : String)
   | Duplicates (t : TV) (T : MLType)
   | KindMismatch (k₁ k₂ : Kind)
+  | SkolemEscape (what : String) (t : MLType)
 deriving Repr
 open Logging
 
@@ -126,6 +127,10 @@ instance : ToString TypingError where
   | .InvalidPat s  => s!"Invalid Pattern: {s}"
   | .NoUnify t₁ t₂ => s!"Can't unify type\n  {t₁}\nwith\n  {t₂}."
   | .KindMismatch k₁ k₂ => s!"Kind mismatch: {k₁} vs {k₂}."
+  | .SkolemEscape what t =>
+    s!"Rigid type variable escapes its scope: {what} would be\n  {t}\n\
+       which mentions a rigid type variable of an annotation or of a polymorphic argument \
+       outside that annotation or argument."
   | .NoSynthesize s => s!"failed to synthesize {s}"
   | .Undefined s   => s!"Symbol\n  {s}\nis not in scope."
   | .WrongCardinal n => error s!"Incorrect cardinality. Expected {n}"
@@ -319,7 +324,7 @@ partial def occursT : TV -> MLType -> Bool
   | a, TApp h as => occursT a h || as.any (occursT a)
   | a, TyLam x body => a != x && occursT a body
   | a, TSch (.Forall tvs ps t) =>
-    !(tvs.any (· == a)) && (ps.any (·.args.any (occursT a))) && occursT a t
+    !(tvs.any (· == a)) && (ps.any (·.args.any (occursT a)) || occursT a t)
 
 mutual
 /--

@@ -1,0 +1,9 @@
+-- y's type is Nil's element type, an mv created before the annotation's
+-- check: it must not be solved to the annotation's rigid a -> a.
+-- (the old rigid set of pattern-bound vars caught this one; the level check does now)
+type List a = Nil | Cons a (List a)
+
+let main =
+  match Nil with
+  | Cons y _ => (y : forall a, a -> a) -- must reject
+  | Nil => fun x => x

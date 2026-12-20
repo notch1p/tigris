@@ -138,4 +138,4 @@ script formal.pdf args do
 --  root := `evalCEK
 --  srcDir := "Tigris/TCNF/interpreter"
 
-require Parser from git "https://github.com/fgdorais/lean4-parser"@"b4387c43d5b7510fbcc50daa6b50e54a7773c452"
+require Parser from git "https://github.com/fgdorais/lean4-parser"@"58a91f1f8e4ddfa048f30708ea6f7f0c695a3ee3"

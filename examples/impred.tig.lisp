@@ -8,26 +8,26 @@ and head : ∀α, List α → α =
     fun l : List α =>
       match l with
       | Cons x _ => x
-and run : (∀a, a → a) → Int = fun f : ∀a, a → a => f 1
-and g : Int → (∀a, a → a) → Int = fun x : Int => fun f : ∀a, a → a => f x
+and run : (∀a, a → a) → Int = fun f : ∀a, a → a => f@Int 1
+and g : Int → (∀a, a → a) → Int = fun x : Int => fun f : ∀a, a → a => f@Int x
 and apply : ∀α β, (α → β) → α → β = Λ α β. fun f : α → β => fun x : α => f x
 
 let consP : (∀a, a → a) → List (∀a, a → a) → List (∀a, a → a) = Cons@(∀a, a → a)
 
 let ex1 : Int =
-  let r : (∀a, a → a) → Int = id@((∀a, a → a) → Int) run in r id@?m.1
+  let r : (∀a, a → a) → Int = id@((∀a, a → a) → Int) run in r Λ a₁. id@a₁
 and ex2 : Int =
   let r : (∀a, a → a) → Int =
     head@((∀a, a → a) → Int)
       (Cons@((∀a, a → a) → Int) run Nil@((∀a, a → a) → Int))
-  in r id@?m.1
+  in r Λ a₁. id@a₁
 and ex3 : Int =
-  let k : (∀a, a → a) → Int = apply@Int@((∀a, a → a) → Int) g 1 in k id@?m.1
+  let k : (∀a, a → a) → Int = apply@Int@((∀a, a → a) → Int) g 1 in k Λ a₁. id@a₁
 and ex4 : Int × Bool =
   let ids : List (∀a, a → a) =
-    consP fun x : ?m.1 => x (consP id@?m.1 Nil@(∀a, a → a))
-  and f : ∀a, a → a = Λ a. head@(∀a, a → a) ids
-  in ⟨f 1, f true⟩
+    consP Λ a₁. fun x : a₁ => x (consP Λ a₂. id@a₂ Nil@(∀a, a → a))
+  and f : ∀a, a → a = head@(∀a, a → a) ids
+  in ⟨f@Int 1, f@Bool true⟩
 and main : Int × Int × Int × Int × Bool = ⟨ex1, ⟨ex2, ⟨ex3, ex4⟩⟩⟩
 ;; == Runtime ==
 (load "runtime.lisp")

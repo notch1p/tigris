@@ -1,0 +1,8 @@
+-- g's type is y's after solving the group, so it must not be generalized:
+-- generalizing against the unsubstituted environment gave
+-- f : forall a b c, a -> b * c.
+let f = fun y =>
+  let g x = y x
+  (g 1, g true) -- must reject
+
+let main = f (1 + _)

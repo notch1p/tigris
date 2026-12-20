@@ -1,9 +1,9 @@
 ;; == System F IR ==
 
 let apply2 : ((∀a, a → a) → Int) → Int =
-  fun h : (∀a, a → a) → Int => h fun x : ?m.0 => x
+  fun h : (∀a, a → a) → Int => h Λ a₁. fun x : a₁ => x
 
-let main : Int = apply2 fun g : ∀a, a → a => g 1
+let main : Int = apply2 fun g : ∀a, a → a => g@Int 1
 ;; == Runtime ==
 (load "runtime.lisp")
 

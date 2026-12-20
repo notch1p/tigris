@@ -2,12 +2,13 @@
 
 let id : ∀α, α → α = Λ α. fun x : α => x
 
-let run : (∀s, s → s) → Int = fun f : ∀s, s → s => f 1
+let run : (∀s, s → s) → Int = fun f : ∀s, s → s => f@Int 1
 
 let main' : Int =
-  let main' : (∀s, s → s) → Int = id@((∀s, s → s) → Int) run in main' id@?m.1
+  let main' : (∀s, s → s) → Int = id@((∀s, s → s) → Int) run
+  in main' Λ s₁. id@s₁
 
-let main : Int = run id@?m.1
+let main : Int = run Λ s₁. id@s₁
 ;; == Runtime ==
 (load "runtime.lisp")
 

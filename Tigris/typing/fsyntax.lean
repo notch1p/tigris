@@ -184,7 +184,10 @@ def pvs : Pattern -> Array String
   | .PConst _ => #[] | .PProd' p q => pvs p ++ pvs q
   | .PCtor _ args => args.flatMap pvs
 
+/-- Λ-abstract a rhs of a polytype (scheme body a TSch), unless it already is a
+polytype-valued term (a Λ, or e.g. head@(∀a, a -> a) ids). -/
 def wrapExtracted (sch : Scheme) (e : FExpr) : FExpr :=
+  if e matches .TyLam .. || e.getTy matches .TSch .. then e else
   match sch with
   | .Forall _ _ b =>
     match peelSch1 b with

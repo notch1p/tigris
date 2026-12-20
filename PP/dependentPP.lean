@@ -93,22 +93,22 @@ end
 def ovTostr (ov : OverrideWidth header) : String :=
   match header with
   | [] => "" | [_] => toString ov
-  | %[_, _ | _] => toString ov.1 ++ ovTostr ov.2
+  | _ :: _ :: _ => toString ov.1 ++ ovTostr ov.2
 
 def rowLengthToList (t : Row header) : OverrideWidth header :=
   match header with
   | [] => () | [_] => some t.length
-  | %[_, _ | _] => (some $ t.1.length, rowLengthToList (t.2))
+  | _ :: _ :: _ => (some $ t.1.length, rowLengthToList (t.2))
 
 def zeroOverride (header : List Text.SString) : OverrideWidth header :=
   match header with
   | [] => () | [_] => none
-  | %[_, y | ys] => (none, zeroOverride (y :: ys))
+  | _ :: y :: ys => (none, zeroOverride (y :: ys))
 
 def maxN (h₁ h₂ : OverrideWidth header) : OverrideWidth header :=
   match header with
   | [] => () | [_] => max h₁ h₂
-  | %[_, _ | _] => (max h₁.1 h₂.1, maxN h₁.2 h₂.2)
+  | _ :: _ :: _ => (max h₁.1 h₂.1, maxN h₁.2 h₂.2)
 
 /--
   h₂ overrides h₁.
@@ -116,7 +116,7 @@ def maxN (h₁ h₂ : OverrideWidth header) : OverrideWidth header :=
 def merge (h₁ h₂ : OverrideWidth header) : OverrideWidth header :=
   match header with
   | [] => () | [_] => max h₁ h₂
-  | %[_, _ | _] => (h₂.1 <|> h₁.1, merge h₁.2 h₂.2)
+  | _ :: _ :: _ => (h₂.1 <|> h₁.1, merge h₁.2 h₂.2)
 
 instance : ToString $ OverrideWidth header := ⟨ovTostr⟩
 instance : Union    $ OverrideWidth header := ⟨merge⟩
@@ -144,13 +144,13 @@ def calcMaxWidthPerCol : TableOf header -> OverrideWidth header
     | [] => ()
     | [_] =>
       some $ table.push (h ▸ toProd header) |>.foldl (flip $ max ∘ Text.SString.length) 0
-    | %[_, _ | _] =>
+    | _ :: _ :: _ =>
       table.push (h ▸ toProd header) |>.foldl (flip $ flip (h ▸ max) ∘ rowLengthToList) $ h ▸ 0
 
 def calcMaxWidthRow (t : Row header) : Nat :=
   match header with
   | [] => 0 | [_] => t.length
-  | %[_, _ | _] => max t.1.length (calcMaxWidthRow t.2)
+  | _ :: _ :: _ => max t.1.length (calcMaxWidthRow t.2)
 
 def pad n (c := ' ') := c.repeat n
 

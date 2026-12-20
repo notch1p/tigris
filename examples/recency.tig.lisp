@@ -11,7 +11,7 @@ let i_C_2 : ∀a [D a], C a =
 
 let main : Int × Int =
   let rd_D_0 : D Int = i_D_0
-  and rd_C_1 : C Int = Λ α. i_C_2@Int rd_D_0
+  and rd_C_1 : C Int = i_C_2@Int rd_D_0
   and rd_C_2 : C Bool = i_C_1
   in ⟨rd_C_1[0, c]@Int 1, rd_C_2[0, c]@Bool true⟩
 ;; == Runtime ==

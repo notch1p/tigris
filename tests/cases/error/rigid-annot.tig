@@ -1,0 +1,6 @@
+-- the annotation's forall is rigid: B 1 is not a value of every m Int.
+-- previously the check against the skolems was only local and best-effort,
+-- so this solved m |-> Boxed and the forall silently disappeared.
+type Boxed a = B a
+
+let x : forall m, m Int = B 1 -- must reject

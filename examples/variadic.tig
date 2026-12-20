@@ -8,7 +8,7 @@ NB. A translation of (by abusing recursive instances)
 -- +-variadic (suc n) acc x = +-variadic n (acc + x)
 
 extern prInt "pprint" : Int -> Unit
-extern print "princ" : String -> Unit
+extern print "princ"  : String -> String
 
 class Nat-Indexed ρ where
   ofNat : Int -> ρ
@@ -33,4 +33,5 @@ let main = do
   prInt x; print " + "
   prInt y; print " + "
   prInt z; print " = "
+
   x + y + z

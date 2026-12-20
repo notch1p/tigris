@@ -3,12 +3,12 @@
 let i_Functor_0 : ∀a, Functor (Sum a) =
   Λ a.
     Functor@(Sum a)
-      Λ a₁ b.
-        fun f : a₁ → b =>
-          fun ?x₀ : Sum a a₁ =>
+      Λ a₂ b₁.
+        fun f : a₂ → b₁ =>
+          fun ?x₀ : Sum a a₂ =>
             match ?x₀ with
-            | Inl a => Inl@a@b a
-            | Inr b => Inr@a@b (f b)
+            | Inl a => Inl@a@b₁ a
+            | Inr b => Inr@a@b₁ (f b)
 
 let main : ∀α [Functor (Sum α)], Sum Int Int × Sum α Int =
   Λ α.
@@ -21,13 +21,13 @@ let main : ∀α [Functor (Sum α)], Sum Int Int × Sum α Int =
 ;; == TCNF IR ==
 
 let i_Functor_0#2/0 : Functor (Sum a) =
-  let fn#3 (f#4 : a₁ → b, ?x₀#5 : Sum a a₁) : Sum a b =
+  let fn#3 (f#4 : a₂ → b₁, ?x₀#5 : Sum a a₂) : Sum a b₁ =
     case #5 of
-      Inl⟦f#6 : a⟧ => let con#7 : Sum a b = Inl⟦#6⟧ in ret #7;
-      Inr⟦f#8 : a₁⟧ =>
-        let app#9 : b = #4(#8)
-        let con#10 : Sum a b = Inr⟦#9⟧ in ret #10;
-      _ => (⊥ : Sum a b)
+      Inl⟦f#6 : a⟧ => let con#7 : Sum a b₁ = Inl⟦#6⟧ in ret #7;
+      Inr⟦f#8 : a₂⟧ =>
+        let app#9 : b₁ = #4(#8)
+        let con#10 : Sum a b₁ = Inr⟦#9⟧ in ret #10;
+      _ => (⊥ : Sum a b₁)
   let con#11 : Functor (Sum a) = Functor⟦#3⟧ in ret #11
 
 let main#12/0 : Functor (Sum α) → Sum Int Int × Sum α Int =
@@ -45,13 +45,13 @@ let main#12/0 : Functor (Sum α) → Sum Int Int × Sum α Int =
     ret #13
 ;; == TCNF CC & Optimize'd ==
 
-let fn#28/2 (f#4 : a₁ → b, ?x₀#5 : Sum a a₁) : Sum a b =
+let fn#28/2 (f#4 : a₂ → b₁, ?x₀#5 : Sum a a₂) : Sum a b₁ =
   case #5 of
-    Inl⟦f#6 : a⟧ => let con#7 : Sum a b = Inl⟦#6⟧ in ret #7;
-    Inr⟦f#8 : a₁⟧ =>
-      let app#9 : b = #4(#8)
-      let con#10 : Sum a b = Inr⟦#9⟧ in ret #10;
-    _ => (⊥ : Sum a b)
+    Inl⟦f#6 : a⟧ => let con#7 : Sum a b₁ = Inl⟦#6⟧ in ret #7;
+    Inr⟦f#8 : a₂⟧ =>
+      let app#9 : b₁ = #4(#8)
+      let con#10 : Sum a b₁ = Inr⟦#9⟧ in ret #10;
+    _ => (⊥ : Sum a b₁)
 
 let fn#30/1 (?x₀#19 : Int) : Int = let π#20 : Int = MUL(2, #19) in ret #20
 
@@ -67,7 +67,7 @@ let fn#29/1 (d_Functor_0#14 : Functor (Sum α)) : Sum Int Int × Sum α Int =
   let p#27 : Sum Int Int × Sum α Int = ⟨#21, #26⟩ in ret #27
 
 let i_Functor_0#2/0 : Functor (Sum a) =
-  let fn#3 : (a₁ → b) → Sum a a₁ → Sum a b = 𝐂⟦28⟧ in ret #3
+  let fn#3 : (a₂ → b₁) → Sum a a₂ → Sum a b₁ = 𝐂⟦28⟧ in ret #3
 
 let main#12/0 : Functor (Sum α) → Sum Int Int × Sum α Int =
   let fn#13 : Functor (Sum α) → Sum Int Int × Sum α Int = 𝐂⟦29⟧ in ret #13

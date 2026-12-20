@@ -1,0 +1,11 @@
+-- the same leak through a polymorphic argument (C-Skol), which the rigid set
+-- never covered: y is not polymorphic, yet k y typechecked, and k's domain
+-- skolem was abstracted (Λ) inside the match while Nil's type mentioned it outside.
+type List a = Nil | Cons a (List a)
+
+let k : (forall a, a -> a) -> Int = fun g => g 1
+
+let main =
+  match Nil with
+  | Cons y _ => k y -- must reject
+  | Nil => 0

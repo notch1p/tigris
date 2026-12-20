@@ -2,10 +2,10 @@
 
 let i_Monad_0 : ∀s, Monad (Λa. s → s × a) =
   Λ s.
-    Monad@(Λa. s → s × a) Λ a₁. fun x : a₁ => fun st : s => ⟨st, x⟩
-      Λ a₂ b.
-        fun m : s → s × a₂ =>
-          fun f : a₂ → s → s × b =>
+    Monad@(Λa. s → s × a) Λ a₃. fun x : a₃ => fun st : s => ⟨st, x⟩
+      Λ a₄ b₁.
+        fun m : s → s × a₄ =>
+          fun f : a₄ → s → s × b₁ =>
             fun st : s =>
               match m st with
               | (st2, x) => f x st2

@@ -23,20 +23,20 @@ grammar
 ctor :: 'Constr_' ::= {{ com constructor }}
   | C :: :: Ctor
 
-vars, tvs, R :: 'Var_' ::= {{ com variable list (or set) }}
+vars, tvs :: 'Var_' ::= {{ com variable list (or set) }}
   | fv  e               :: M:: fv_term
   | fv  ty              :: M:: fv_type
   | fv  sch             :: M:: fv_scheme
   | fv  D               :: M:: fv_evctx
   | fv  G               :: M:: fv_ctx
-  | fv  Cs              :: M:: fv_cs {{ com constraints: the union of the equations' fvs }}
+  | fv  Cs              :: M:: fv_cs {{ com for constraints }}
   | </ tvi // , // i /> ::  :: Vars
   | { tv }              ::  :: Sing {{ com singleton set }}
   | empty               ::  :: empty
   | vars1 inter vars2   :: M:: intersection
   | vars1 \\ vars2      :: M:: setminus
   | vars1 union vars2   :: M:: union
-  | ( R )               :: M:: paren
+  | ( vars )            :: M:: paren
 
 expr, e :: 'E_' ::= {{ com term }}
   | tname                                 ::  :: Var  {{ com variable }}
@@ -143,8 +143,9 @@ G {{ tex \Gamma }} :: 'Ctx_' ::= {{ com typing environment}}
   | empty        :: M:: GNil
   | G , x : sch  ::  :: GCons {{ tex [[G]], [[x]] : [[sch]] }} 
   | x : sch      ::  :: GOne
-  | G1 union G2  ::  :: GJoin 
+  | G1 union G2  ::  :: GJoin
   | ( G )        :: M:: GParen
+  | [ S ] G      :: M:: GSubst {{ com substitution }}
 
 constraint, cst :: 'C_' ::= {{ com constraint }}
   | ty1 ~ ty2             :: :: CEq    {{ com equality constraint }}
@@ -158,6 +159,9 @@ constraints, Cs, L :: 'Cs_' ::= {{ com constraint set}}
   | ( Cs )                  :: M:: CParen
   | Cs1 , Cs2               ::  :: CJoin  {{ tex [[Cs1]], [[Cs2]] }} {{ com set join }}
   | [ S ] Cs                :: M:: CSubst {{ com substitution }}
+  | outer G S D             :: M:: COuter {{ tex \textsf{outer}([[G]], [[S]], [[D]]) }}
+    % alpha ~ [S]alpha for each solved alpha in fv G,
+    % and the wanteds of [S]D whose vars are all in fv [S]G
 
 subst, S {{ tex \theta }} :: Sub_ ::= {{ com substitution }}
   | empty                  :: M:: Empty
@@ -228,6 +232,8 @@ terminals :: 'terminals_' ::= %% copied from pi-forall
   | unify             ::   :: unify         {{ tex \textsf{unify} }}
   | rigidize          ::   :: rigidize      {{ tex \textsf{rigidize} }}
   | unskolem          ::   :: unskolem      {{ tex \textsf{unskolem} }}
+  | noescape          ::   :: noescape      {{ tex \textsf{noescape} }}
+  | outer             ::   :: outer         {{ tex \textsf{outer} }}
   | fresh             ::   :: fresh         {{ tex \textrm{fresh} }}
   | +                 ::   :: append
   | ->                ::   :: arrow        {{ tex \rightarrow }}
@@ -269,6 +275,9 @@ formula ::  'formula_' ::=
   | t mono                      :: :: NoRankN {{ tex [[t]]\,\textrm{mono} }}
   | inst < sch > = ( ty , Cs )  :: :: instS {{ tex \vDash^{i} [[sch]] \Rightarrow [[ty]] \mid [[Cs]] }}
   | rigidize tvs = S1           :: :: rigidizeF {{ tex \textsf{rigidize}\ [[tvs]] = [[S1]] }}
+  | noescape e ty G             :: :: noescape {{ tex \textsf{noescape}([[e]], [[ty]], [[G]]) }}
+    % proper noescape judgement: each skolem introduced checking e (C-Skol, I-Ascribe) occurs in
+    % neither ty nor G nor the solution of any mv created outside its check
 
 parsing
 Cs_CJoin <= C_CEq

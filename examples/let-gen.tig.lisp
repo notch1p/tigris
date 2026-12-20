@@ -1,13 +1,13 @@
 ;; == System F IR ==
 
-let i_C_0 : C (Λa. a) = C@(Λa. a) Λ a₁. fun x : a₁ => x
+let i_C_0 : C (Λa. a) = C@(Λa. a) Λ a₂. fun x : a₂ => x
 
 let f : ∀α β [C α], β → α β =
   Λ α β. fun d_C_0 : C α => fun x : β => d_C_0[0, c]@α x
 and g : Int → Int =
   let rd_C_0 : C (Λa. a) = i_C_0 in fun y : Int => rd_C_0[0, c]@(Λa. a) y
 
-let i_C_1 : C Box = C@Box Λ a. fun x : a => Mk@a x x
+let i_C_1 : C Box = C@Box Λ a₁. fun x : a₁ => Mk@a₁ x x
 
 let main' : ∀α [C α], α (Box Bool) =
   Λ α. fun d_C_0 : C α => f@α@(Box Bool) d_C_0 (Mk@Bool true false)

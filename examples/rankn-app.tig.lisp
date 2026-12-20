@@ -1,13 +1,13 @@
 ;; == System F IR ==
 
-let g : Int → (∀a, a → a) → Int = fun x : Int => fun f : ∀a, a → a => f x
+let g : Int → (∀a, a → a) → Int = fun x : Int => fun f : ∀a, a → a => f@Int x
 
 let id : ∀α, α → α = Λ α. fun x : α => x
 and apply : ∀α β, (α → β) → α → β = Λ α β. fun f : α → β => fun x : α => f x
 
-let prog1 : Int = g 1 id@?m.0
-and prog2 : Int = let k : (∀a, a → a) → Int = g 1 in k id@?m.0
-and prog3 : Int = apply@Int@((∀a, a → a) → Int) g 1 id@?m.6
+let prog1 : Int = g 1 Λ a₁. id@a₁
+and prog2 : Int = let k : (∀a, a → a) → Int = g 1 in k Λ a₁. id@a₁
+and prog3 : Int = apply@Int@((∀a, a → a) → Int) g 1 Λ a₂. id@a₂
 and main : Int × Int × Int = ⟨prog1, ⟨prog2, prog3⟩⟩
 ;; == Runtime ==
 (load "runtime.lisp")

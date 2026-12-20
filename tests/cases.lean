@@ -19,6 +19,7 @@ def execCases : Array TestSpec :=
   , (cases/"let"           , r"(1 . T)"                      , .pair (.int 1) (.bool true)   )
   , (cases/"nested"        , r"1"                            , .int 1                        )
   , (cases/"hkt-infer"     , r"#S(|c/Some| :|tag| 1 :|f0| 1)", .constr "Some" #[.int 1]      )
+  , (cases/"let-outer-pred", r"1"                            , .int 1                        )
   , (examples/"runst"      , r"1"                            , .int 1                        )
   , (examples/"recinst"    , r"9"                            , .int 9                        )
   , (examples/"mutual"     , r"5"                            , .int 5                        )
@@ -36,6 +37,8 @@ def execCases : Array TestSpec :=
                                                                  (.pair (.int 1) (.int 1))   )
   , (examples/"typeclass0" , r"(3 . 1)"                      , .pair (.int 3) (.int 1)       )
   , (examples/"hkt-eta"    , r"#S(|c/Some| :|tag| 0 :|f0| 3)", .constr "Some" #[.int 3]      )
+  , (examples/"rankn-data" , r"((1 . T) 1 . T)"              , .pair (.pair (.int 1) (.bool true))
+                                                                 (.pair (.int 1) (.bool true))  )
   , (examples/"impred"     , r"(1 1 1 1 . T)"                , .pair (.int 1)
                                                                  (.pair (.int 1)
                                                                    (.pair (.int 1)
@@ -59,7 +62,14 @@ def errorCases : Array TestSpec :=
   , (error/"imp6"       , "Can't unify")
   , (error/"rankn-contra", "Can't unify")
   , (error/"rankn-mv"   , "Can't unify")
-  , (error/"impred-share", "Can't unify")]
+  , (error/"impred-share", "Can't unify")
+  , (error/"rigid-annot", "Can't unify")
+  , (error/"rigid-annot-n", "Can't unify")
+  , (error/"skolem-escape", "Rigid type variable escapes")
+  , (error/"skolem-pat-annot", "Rigid type variable escapes")
+  , (error/"skolem-pat-arg", "Rigid type variable escapes")
+  , (error/"let-outer"  , "Can't unify")
+  , (error/"let-env-gen", "Can't unify")]
   |>.map fun (p, s) => {name := name p, path := p.addExtension "tig", expected := s}
 where error := cases/fp "error"
 

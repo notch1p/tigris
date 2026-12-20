@@ -18,8 +18,8 @@ let (>>=) : ∀α [Monad α], ∀a b, α a → (a → α b) → α b =
 let (ₚ') : ∀α, α → IO (Ref α) = Λ α. mkref@α
 
 let i_Monad_0 : Monad IO =
-  Monad@IO Λ a. pureIO@a
-    Λ a₁ b. fun act : IO a₁ => fun f : a₁ → IO b => f (unsafeIO@a₁ act)
+  Monad@IO Λ a₂. pureIO@a₂
+    Λ a₃ b₁. fun act : IO a₃ => fun f : a₃ → IO b₁ => f (unsafeIO@a₃ act)
 
 let ioref : ∀α β, α → IO (Ref (List β)) =
   Λ α β. fun _ : α => mkref@(List β) Nil@β
@@ -37,10 +37,10 @@ and g : ∀α, α → IO Bool =
     rec fun g : α → IO Bool =>
       fun _ : α =>
         let rd_Monad_0 : Monad IO = i_Monad_0
-        in rd_Monad_0[1, bind]@IO (ioref@Unit@?m.51 ())
-             fun ref : Ref (List ?m.51) =>
-               rd_Monad_0[1, bind]@IO (deref@(List ?m.51) ref)
-                 fun ?x₀ : List ?m.51 =>
+        in rd_Monad_0[1, bind]@IO (ioref@Unit@?m.54 ())
+             fun ref : Ref (List ?m.54) =>
+               rd_Monad_0[1, bind]@IO (deref@(List ?m.54) ref)
+                 fun ?x₀ : List ?m.54 =>
                    match ?x₀ with
                    | Nil => rd_Monad_0[0, pure]@IO true
 and main : IO Bool = let _ : IO Unit = f@Unit () in g@Unit ()
@@ -61,9 +61,9 @@ let pureIO#12/1 (η#13 : a) : IO a =
 let unsafeIO#15/1 (η#16 : IO a) : a = let ffi#17 : a = @identity(#16) in ret #17
 
 let i_Monad_0#18/0 : Monad IO =
-  let fn#19 (act#20 : IO a₁, f#21 : a₁ → IO b) : IO b =
-    let app#22 : a₁ = #15(#20)
-    let app#23 : IO b = #21(#22) in ret #23
+  let fn#19 (act#20 : IO a₃, f#21 : a₃ → IO b₁) : IO b₁ =
+    let app#22 : a₃ = #15(#20)
+    let app#23 : IO b₁ = #21(#22) in ret #23
   let con#24 : Monad IO = Monad⟦#12, #19⟧ in ret #24
 
 let ioref#25/1 (_#26 : α) : IO (Ref (List β)) =
@@ -81,11 +81,11 @@ let rec f#29/1 (_#31 : α) : IO Unit =
 
 let rec g#30/1 (_#40 : α) : IO Bool =
   let pr#41 : IO ?m.10 → (?m.10 → IO ?m.11) → IO ?m.11 = #18@Monad[1]
-  let app#42 : IO (Ref (List ?m.51)) = #25(())
-  let fn#43 (ref#44 : Ref (List ?m.51)) : IO Bool =
+  let app#42 : IO (Ref (List ?m.54)) = #25(())
+  let fn#43 (ref#44 : Ref (List ?m.54)) : IO Bool =
     let pr#45 : IO ?m.10 → (?m.10 → IO ?m.11) → IO ?m.11 = #18@Monad[1]
-    let app#46 : IO (List ?m.51) = #5(#44)
-    let fn#47 (?x₀#48 : List ?m.51) : IO Bool =
+    let app#46 : IO (List ?m.54) = #5(#44)
+    let fn#47 (?x₀#48 : List ?m.54) : IO Bool =
       join fail#49 : IO Bool = let fail#50 : IO Bool = #0(#48) in ret #50
       case #48 of
         Nil =>
@@ -100,24 +100,24 @@ let main#55/0 : IO Bool =
   let app#57 : IO Bool = #30(()) in ret #57
 ;; == TCNF CC & Optimize'd ==
 
-let fn#58/2 (act#20 : IO a₁, f#21 : a₁ → IO b) : IO b =
-  let app#22 : a₁ = #15(#20)
-  let app#23 : IO b = #21(#22) in ret #23
+let fn#58/2 (act#20 : IO a₃, f#21 : a₃ → IO b₁) : IO b₁ =
+  let app#22 : a₃ = #15(#20)
+  let app#23 : IO b₁ = #21(#22) in ret #23
 
 let fn#59/1 (ref#35 : Ref (List Int)) : IO Unit =
   let con#36 : List Int = Nil⟦⟧
   let con#37 : List Int = Cons⟦1, #36⟧
   let app#38 : IO Unit = #8(#35, #37) in ret #38
 
-let fn#61/1 (?x₀#48 : List ?m.51) : IO Bool =
+let fn#61/1 (?x₀#48 : List ?m.54) : IO Bool =
   join fail#49 : IO Bool = let fail#50 : IO Bool = #0(#48) in ret #50
   case #48 of
     Nil => let app#52 : IO ?m.9 = #12(true) in ret #52;
     _ => jump #49()
 
-let fn#60/1 (ref#44 : Ref (List ?m.51)) : IO Bool =
-  let app#46 : IO (List ?m.51) = #5(#44)
-  let fn#47 : List ?m.51 → IO Bool = 𝐂⟦61⟧
+let fn#60/1 (ref#44 : Ref (List ?m.54)) : IO Bool =
+  let app#46 : IO (List ?m.54) = #5(#44)
+  let fn#47 : List ?m.54 → IO Bool = 𝐂⟦61⟧
   let app#53 : IO ?m.11 = #58(#46, #47) in ret #53
 
 let mkref#2/1 (η#3 : a) : IO (Ref a) =
@@ -135,7 +135,7 @@ let pureIO#12/1 (η#13 : a) : IO a =
 let unsafeIO#15/1 (η#16 : IO a) : a = let ffi#17 : a = @identity(#16) in ret #17
 
 let i_Monad_0#18/0 : Monad IO =
-  let fn#19 : IO a₁ → (a₁ → IO b) → IO b = 𝐂⟦58⟧
+  let fn#19 : IO a₃ → (a₃ → IO b₁) → IO b₁ = 𝐂⟦58⟧
   let con#24 : Monad IO = Monad⟦#12, #19⟧ in ret #24
 
 let ioref#25/1 (_#26 : α) : IO (Ref (List β)) =
@@ -148,8 +148,8 @@ let rec f#29/1 (_#31 : α) : IO Unit =
   let app#39 : IO ?m.11 = #58(#33, #34) in ret #39
 
 let rec g#30/1 (_#40 : α) : IO Bool =
-  let app#42 : IO (Ref (List ?m.51)) = #25(())
-  let fn#43 : Ref (List ?m.51) → IO Bool = 𝐂⟦60⟧
+  let app#42 : IO (Ref (List ?m.54)) = #25(())
+  let fn#43 : Ref (List ?m.54) → IO Bool = 𝐂⟦60⟧
   let app#54 : IO ?m.11 = #58(#42, #43) in ret #54
 
 let main#55/0 : IO Bool =
