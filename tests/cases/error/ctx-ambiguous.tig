@@ -1,0 +1,6 @@
+-- `a` not referenced
+class Sh a where sh : a -> Int
+
+let f [Sh a] x = sh x
+
+let main = 1

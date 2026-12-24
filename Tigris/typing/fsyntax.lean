@@ -183,6 +183,7 @@ def pvs : Pattern -> Array String
   | .PVar x => #[x] | .PWild => #[]
   | .PConst _ => #[] | .PProd' p q => pvs p ++ pvs q
   | .PCtor _ args => args.flatMap pvs
+  | .PRecord _ _ ps => ps.flatMap pvs -- unreachable
 
 /-- Λ-abstract a rhs of a polytype (scheme body a TSch), unless it already is a
 polytype-valued term (a Λ, or e.g. head@(∀a, a -> a) ids). -/
@@ -290,14 +291,12 @@ partial def ηReduce : FExpr -> FExpr
   | .Fun p pTy b ty =>
     let b := ηReduce b
     if pTy.isTApp then
-      if p ∉ fvF b then b
-      else
-        match b with
-        | .App f (.Var x _) _ =>
-          if x == p && p ∉ fvF f then
-            ηReduce f
-          else .Fun p pTy b ty
-        | _ => .Fun p pTy b ty
+      match b with
+      | .App f (.Var x _) _ =>
+        if x == p && p ∉ fvF f then
+          ηReduce f
+        else .Fun p pTy b ty
+      | _ => .Fun p pTy b ty
     else
       .Fun p pTy b ty
   | .App f a ty        => .App (ηReduce f) (ηReduce a) ty

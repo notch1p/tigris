@@ -1,0 +1,14 @@
+-- proper kind inference for mutual blocks
+mutual
+type Odd f = MkOdd (Even f) | NilOdd
+type Even f = MkEven (f Int) (Odd f)
+end
+
+type Box a = Box a
+
+let t : Even Box = MkEven (Box 1) (MkOdd (MkEven (Box 2) NilOdd))
+
+let main =
+  match t with
+  | MkEven (Box n) (MkOdd (MkEven (Box m) _)) => n + m
+  | _ => 0

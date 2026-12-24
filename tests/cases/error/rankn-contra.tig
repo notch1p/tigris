@@ -2,7 +2,7 @@
 -- would let h pass a mono function where k requires
 -- a more general one.
 
-let k g : (forall a, a -> a) -> Int = 
+let k (g : forall a, a -> a) : Int =
   if g true 
   then g 1 
   else 0

@@ -1,0 +1,4 @@
+-- `b` unbound
+let f : forall a, a -> b = fun x => x
+
+let main = 1

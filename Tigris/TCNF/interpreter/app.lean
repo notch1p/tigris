@@ -52,8 +52,9 @@ def evaluate1 (s : String.Slice) : EvalM Unit := do
           topvals     := topvals.insert fvarId (.clos fvarId #[])}
       else
         let v <- loop body .halt |>.run {is with globaldecls, topvals} |>.adapt toString
+        -- skip ?-prefixed names
         if let some ty := E.E[name]? then
-          println! template name v $ Interpreter.normalizeSch ty
+          unless name.startsWith "?" do println! template name v $ Interpreter.normalizeSch ty
         return {is with topvals := topvals.insert fvarId v}
 
   modify (fun s => {s with is})

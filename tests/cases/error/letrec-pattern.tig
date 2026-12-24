@@ -1,0 +1,3 @@
+-- Like ocaml we do not allow recursive patterns.
+-- also see haskell2010 report, let p = e in e' >> let p = fix \~p -> e in e'.
+let main = let rec (a, b) = (1, 2) in a

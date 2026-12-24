@@ -240,7 +240,6 @@ abbrev BindingF := Symbol × Scheme × FExpr
 
 inductive TopDeclF
   | idBind : Array BindingF -> TopDeclF
-  | patBind : Pattern × Scheme × FExpr -> TopDeclF
 deriving Repr
 
 def inferToplevelF : Array TopDeclT × Env × Logger -> (_ : Std.HashMap String Nat := ∅) -> Except TypingError (Array TopDeclF × Logger × Std.HashMap String Nat)
@@ -251,9 +250,6 @@ def inferToplevelF : Array TopDeclT × Env × Logger -> (_ : Std.HashMap String 
         let (acc, L) <- binds.foldlM (init := (#[], L)) fun (acc, L) (id, sch, te) =>
           runInfer1F te sch Γ <&> fun (fe, sch, l) => (acc.push (id, sch, fe), L ++ l)
         return (bF.push $ .idBind acc, L, ctorsAcc)
-      | .patBind (pat, sch, te) =>
-        runInfer1F te sch Γ <&> fun (fe, sch, l) =>
-          (bF.push $ .patBind (pat, sch, fe), L ++ l, ctorsAcc)
       | .tyBind {ctors,..} =>
         return (bF, L, ctors.foldl (fun acc (name, _, ar) => acc.insert name ar) ctorsAcc)
 
@@ -268,8 +264,6 @@ def TopDeclF.unexpand : TopDeclF -> Format
         (acc.push $ fill $ id ++ indentD (":" <> sch.renderFmt <> "=" <+> fe.unexpand), recflag)
     let recStr := if recflag then .text " rec " else .text " "
     group $ "let" ++ recStr ++ joinSep' binds (line ++ "and ")
-  | .patBind (pat, sch, e) =>
-    group $ "let" <> pat.toStr ++ indentD (":" <> sch.renderFmt <+> "=" <> nest 1 e.unexpand)
 in instance : ToFormat FExpr := ⟨FExpr.unexpand⟩
 in instance : ToFormat TopDeclF := ⟨TopDeclF.unexpand⟩
 in

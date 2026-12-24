@@ -8,11 +8,10 @@ infixl 65 "++" => append
 
 abbrev Cont ρ α = (α -> ρ) -> ρ
 
-let cont/pure x k : forall ρ α, α -> Cont ρ α = k x
+let cont/pure : forall ρ α, α -> Cont ρ α = fun x k => k x
 
-let call/cc f k
-  : forall ρ α β, ((α -> Cont ρ β) -> Cont ρ α) -> Cont ρ α =
-  f (fun a _ => k a) k
+let call/cc : forall ρ α β, ((α -> Cont ρ β) -> Cont ρ α) -> Cont ρ α =
+  fun f k => f (fun a _ => k a) k
 
 infixr 90 ">>="
 prefix 100 "↑" => cont/pure

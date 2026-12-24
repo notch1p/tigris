@@ -5,40 +5,21 @@ open Expr Lexing Parser Parser.Char Pattern
 
 namespace Parsing
 
-def reorderRecordPat (ctor : Symbol) (fs : Array $ String × Pattern) : TParser σ Pattern := do
-  let ({recordFields,..}, _) <- get
-  let some order := recordFields.get? ctor | error s!"unknown record {ctor}\n"; throwUnexpected
-  let mut mp : Std.HashMap String Pattern := ∅
-  for (f, e) in fs do
-    if f ∈ mp then
-      error s!"duplicate fields '{f}' for record {ctor} pattern\n"
-      throwUnexpected
-    mp := mp.insert f e
-  if order.any (not ∘ mp.contains) || mp.size != order.size then
-    error s!"record pattern does not match field set of {ctor}\n"
-    throwUnexpected
-  let pats := order.map mp.get!
-  return .PCtor ctor pats
-
-def resolveBareRecordPat (fs : Array $ String × Pattern) : TParser σ Pattern := do
-  let ({recordFields,..}, _) <- get
-  let fids := fs.map Prod.fst
-  let set : Std.HashSet String := fids.foldl .insert ∅
-  letI cand := Std.HashMap.toList <| recordFields.filter fun _ order =>
-    order.size == fids.size && order.all set.contains
-  match cand with
-  | [(ty, _)] => reorderRecordPat ty fs
-  | [] => error "no record type matches the given field set\n" *> throwUnexpected
-  | (ty, _) :: _ =>
-    warn s!"ambiguous record pattern (using default '{ty}'), consider adding type ascription;\n\
-            as we currently do not have type-directed parsing.\n\
-            candidates are {cand}\n" *> reorderRecordPat ty fs
+@[inline] def mkPRecord (tycon : Option String) (fs : Array $ String × Pattern) : Pattern :=
+  let (fields, pats) := fs.unzip
+  .PRecord tycon fields pats
 
 variable {σ}
+
+def opCtorPat : TParser σ Pattern := do
+  let some c <- ctorOp? =<< opToken | throwUnexpected
+  return PCtor c #[]
+
 mutual
 partial def patAtom : TParser σ Pattern := ws $ first' $
   #[ patRecordTyped
    , patRecord
+   , opCtorPat
    , parenthesized patProd
    , UNDERSCORE $> PWild
    , intLit <&> (PConst ∘ .PInt)
@@ -58,22 +39,22 @@ partial def patProd : TParser σ Pattern := do
          | _ + 2 => es[0:es.size - 1].foldr PProd' es[es.size - 1]
 
 partial def patRecord : TParser σ Pattern :=
-  resolveBareRecordPat =<< (braced $ sepBy COMMA $ ID >>= fun f =>
+  mkPRecord none <$> (braced $ sepBy COMMA $ fieldName >>= fun f =>
     option? (EQ *> parsePattern) <&>
       fun
       | none => (f, PVar f)
       | some e => (f, e))
 
 partial def patRecordTyped : TParser σ Pattern := do
-  let ps <- braced $ sepBy COMMA $ ID >>= fun f =>
+  let ps <- braced $ sepBy COMMA $ fieldName >>= fun f =>
     option? (EQ *> parsePattern) <&>
       fun
       | some e => (f, e)
       | none   => (f, PVar f)
   COLON
-  match <- PType.tyCtor ∅ with
-  | .TCon s | .TApp (.TCon s) _ => reorderRecordPat s ps
-  | _ => resolveBareRecordPat ps
+  match <- PType.tyCtor with
+  | .TCon s | .TApp (.TCon s) _ => return mkPRecord (some s) ps
+  | _ => return mkPRecord none ps
 partial def patApp : TParser σ Pattern := do
   let hd <- patPrimary
   match hd with
@@ -119,7 +100,9 @@ partial def parsePattern (minPrec : Nat := 0) : TParser σ Pattern := withExpect
       let rhs <- parsePattern nextMin
       loop (PCtor ctor $ args.push rhs)
     | Var ctor, lhs =>
-      if ctor.isUpperInit then
+      -- capitalized, or explicitly declared ctor op). otherwise backtrack and ends it.
+      let ({ctorOps, ..}, _) <- get
+      if ctor.isUpperInit || ctorOps.contains ctor then
         let rhs <- parsePattern nextMin
         loop (PCtor ctor #[lhs, rhs])
       else setPosition pos *> return lhs

@@ -1,0 +1,3 @@
+let f : forall a, a -> Foo = fun x => f x
+
+let main = 1

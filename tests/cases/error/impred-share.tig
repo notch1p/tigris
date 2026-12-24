@@ -13,5 +13,5 @@ let rec xs ++ ys =
   | Nil, ys => ys
   | x :: xs, ys => x :: (xs ++ ys)
 
-let f ys : List (forall a, a -> a) -> List (forall a, a -> a) 
+let f (ys : List (forall a, a -> a)) : List (forall a, a -> a)
          = ((1 + _) :: Nil) ++ ys -- should reject

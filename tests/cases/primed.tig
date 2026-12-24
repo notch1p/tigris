@@ -1,0 +1,11 @@
+-- primed type variables (OCaml): flexible, one per name per toplevel declaration; only the
+-- declaration's own let group may generalize them, not a let inside it.
+let inc : 'a -> 'a = fun x => x + 1           -- 'a = Int
+let idp : 'a -> 'a = fun x => x               -- generalized: forall a, a -> a
+let pick : 'a -> b -> 'a = fun x y => x       -- 'a generalized too, b rigid
+let wrap = let g = (fun x => x : 'a -> 'a) in g  -- g not generalized; wrap is
+let pair = let g = (fun x => x : 'a -> 'a) in ((g 1 : 'a), g 2)  -- one 'a: Int
+
+let main =
+  match (pair, idp true, pick 1 false) with
+  | ((p, q), b, r) => if b then inc p + q + r + wrap 10 else 0

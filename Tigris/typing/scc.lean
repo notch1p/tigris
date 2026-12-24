@@ -18,7 +18,7 @@ def fvOf (bound : Std.HashSet String) : Expr -> Std.HashSet String
   | .CI _ | .CS _ | .CB _ | .CUnit => ∅
   | .App a b | .Prod' a b => fvOf bound a ∪ fvOf bound b
   | .Cond a b c   => fvOf bound a ∪ fvOf bound b ∪ fvOf bound c
-  | .Fun x e      => fvOf (bound.insert x) e
+  | .Fun x e | .FunAnn x _ e => fvOf (bound.insert x) e
   | .Fix e | .Fixcomb e | .Ascribe e _ => fvOf bound e
   | .Let ae e2 =>
     let names := ae.foldl (·.insert ·.1) bound
@@ -37,6 +37,13 @@ def fvOf (bound : Std.HashSet String) : Expr -> Std.HashSet String
         have := h ▸ prod_sizeOf_lt_snd pats rhs
         let bnd := pats.foldl (fun b p => p.vars.foldl (·.insert ·) b) bound
         acc ∪ fvOf bnd rhs) a0
+  | .Record _ fs =>
+    fs.attach.foldl (fun acc ⟨b, H⟩ =>
+      match h : b with
+      | (f, e) =>
+        have : sizeOf b < sizeOf fs := Array.sizeOf_lt_of_mem $ h ▸ H
+        have : sizeOf e < sizeOf b := h ▸ prod_sizeOf_lt_snd f e
+        acc ∪ fvOf bound e) ∅
 termination_by e => e
 
 private structure TjS where
@@ -82,13 +89,47 @@ partial def sccsOf (adj : Array (Array Nat)) : ST σ $ Array $ Array Nat := do
 
   TjS.sccs <$> ref.get
 
-/-- Order a binding group into SCCs (dependency-first). -/
-def depOrder (binds : Array (String × Expr)) : Array (Array (String × Expr)) :=
+/-- the type variables of an expression's annotations -/
+partial def annotTVs : Expr -> Std.TreeSet TV
+  | .Var _ | .CI _ | .CS _ | .CB _ | .CUnit => ∅
+  | .App a b | .Prod' a b => annotTVs a ∪ annotTVs b
+  | .Cond a b c => annotTVs a ∪ annotTVs b ∪ annotTVs c
+  | .Fun _ e | .Fix e | .Fixcomb e => annotTVs e
+  | .FunAnn _ t e => annotTVs e ∪ fv t
+  | .Ascribe e ty => annotTVs e ∪ fv ty
+  | .Let ae e => ae.foldl (· ∪ annotTVs ·.2) (annotTVs e)
+  | .Match as bs => bs.foldl (· ∪ annotTVs ·.2) (as.foldl (· ∪ annotTVs ·) ∅)
+  | .Record _ fs => fs.foldl (· ∪ annotTVs ·.2) ∅
+
+/-- pattern binding projection. The checking is quite weak now, only if the identifier
+starts with ?p. -/
+def projOf? : Expr -> Option String
+  | .Match #[.Var a] _ => if a.startsWith "?p" then some a else none
+  | _ => none
+
+/-- Order a binding group into SCCs (dependency-first).
+
+Pattern binding is not recursive so somethign like let (x, y) = e where x ∈ fv(e) reference
+an earlier x (if any).
+
+`shared` allows sharing mvs (from 'a 'b primed mvs) within a group. -/
+def depOrder (binds : Array (String × Expr)) (shared : List TV := []) : Array (Array (String × Expr)) :=
   Array.map (·.map (binds[·]!)) $ runST fun _ => sccsOf adj
 where
   idxOf : Std.HashMap String Nat := binds.zipIdx.foldl (fun m (b, i) => m.insert b.1 i) ∅
-  adj   : Array (Array Nat)      := binds.map fun (_, rhs) =>
-    fvOf ∅ rhs |>.fold
-      (fun a nm => match idxOf[nm]? with | some j => a.push j | none => a)
-      #[]
+
+  primedOf : Array (Std.TreeSet TV) :=
+    if shared.isEmpty then #[]
+    else binds.map $ Std.TreeSet.filter shared.contains ∘ annotTVs ∘ Prod.snd
+
+  adj : Array (Array Nat) := binds.mapIdx fun i (n, rhs) =>
+    let deps := fvOf ∅ rhs |>.fold (init := #[]) fun a nm =>
+      match idxOf[nm]? with
+      | some j => if projOf? binds[j]!.2 == some n then a else a.push j
+      | none => a
+
+    if primedOf.isEmpty then deps else
+      primedOf.zipIdx.foldl (init := deps) fun a (pv, j) =>
+        if i != j && primedOf[i]!.any pv.contains then a.push j else a
+
 end ConstraintInfer

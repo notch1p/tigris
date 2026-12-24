@@ -1,0 +1,8 @@
+-- an annotated binder checked against a polytype domain must be that polytype.
+-- no subsumption from AAbs2. see jones2007.
+
+-- forall b, b -> Int is not forall a, a -> a. The foralls' binders were once solved (a := Int)
+-- during unification and lost its rigidity, that made the following ran.
+let k : ((forall a, a -> a) -> Int) -> Int = fun h => h (fun x => x)
+
+let main = k (fun (g : forall b, b -> Int) => g true + 1)

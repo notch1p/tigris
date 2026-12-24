@@ -532,35 +532,6 @@ partial def mkDefaultAlt (dflt? : Option DTree) (cols : Array Sel) (j : Nat)
 
 end
 
-section Helper
-
-/-- for toplevel pattern binding -/
-def patExhaustive (scrutTy : MLType) (pat : Pattern) : CompilerM Bool := do
-  let {tyDecl,..} <- get
-  let x : Env := ∅
-  return Exhaustive.exhaustWitness {x with tyDecl := tyDecl} #[scrutTy] #[(#[pat], ())] |>.1 |>.isNone
-
-/--
-  Deriving monotype for toplevel PVar bindings by checking `pat` against `scrutTy`
-  - PCtor c as: consults `instCtorFields c |as| scrutTy`
-  - PProd p q: recurse directly on p and q.
--/
-partial def patVarTys (scrutTy : MLType) (pat : Pattern) : CompilerM (Array (String × MLType)) := do
-  let scrutTy := unwrapTSch scrutTy
-  match pat with
-  | .PVar x       => return #[(x, scrutTy)]
-  | .PWild        => return #[]
-  | .PConst _     => return #[]
-  | .PProd' p q   =>
-    let (tA, tB) := match scrutTy with | a ×'' b => (a, b) | _ => (dummyTy, dummyTy)
-    (· ++ ·) <$> (patVarTys tA p) <*> (patVarTys tB q)
-  | .PCtor cname args =>
-    let ftys <- instCtorFields cname args.size scrutTy
-    Array.foldlM2
-      (fun acc arg fty => (acc ++ ·) <$> patVarTys fty arg)
-      #[] args ftys
-
-end Helper
 
 def lowerNonRecTopDecl (name : String) (fe : FExpr) (fv : FVarId) (ρ : FVarEnv)
   : CompilerM (Decl .preCC) := do
@@ -657,39 +628,6 @@ partial def lowerTopDecl (ρ₀ : FVarEnv) : TopDeclF -> CompilerM (Array (Decl 
         ρ := ρ.insert name fv
         i := i + 1
     return (out, ρ)
-  | .patBind (.PVar x, _sch, fe) => do
-    let fv <- match ρ₀.find? x with | some _ => fresh | none => internExtern x
-    let body <- lower (stripTy fe) ρ₀ .ret
-    return (#[{fvarId := fv, name := x, params := #[], ty := fe.getTy, body}], ρ₀.insert x fv)
-  | .patBind (pat, _sch, fe) => do
-    -- bind a scrutinee, then re-match it per bound variable.
-    let fe := stripTy fe
-    let fv <- fresh
-    let pbName := s!"pb#{fv}"
-    let pbFv <- internExtern pbName
-    let ρp := ρ₀.insert pbName pbFv
-    let scrutBody <- lower fe ρ₀ .ret
-    let scrutDecl : Decl .preCC := {fvarId := pbFv, name := pbName, params := #[], ty := fe.getTy, body := scrutBody}
-    let exhaustive <- patExhaustive fe.getTy pat
-    let (varDecls, ρ) <- patVarTys fe.getTy pat >>= Array.foldlM (init := (#[], ρ₀)) fun (acc, ρ) (x, xty) => do
-      let xfv <- match ρ.find? x with | some _ => fresh | none => internExtern x
-      let body <- lowerMatch
-        #[.Var pbName fe.getTy]
-        #[(#[pat], .Var x xty)]
-        xty
-        exhaustive
-        ρp .ret
-      return (acc.push {fvarId := xfv, name := x, params := #[], ty := xty, body}, ρ.insert x xfv)
-    -- A refutable pattern that binds nothing (e.g. let 3860 = e) still asserts
-    -- the match at run time; when it binds variables each extraction already does.
-    let checkDecls : Array (Decl .preCC) <-
-      if exhaustive || !varDecls.isEmpty then pure #[]
-      else do
-        let cfv <- fresh
-        let body <- lowerMatch
-          #[.Var pbName fe.getTy] #[(#[pat], .Var pbName fe.getTy)] fe.getTy exhaustive ρp .ret
-        pure #[{fvarId := cfv, name := s!"{pbName}-chk", params := #[], ty := fe.getTy, body}]
-    return (#[scrutDecl] ++ varDecls ++ checkDecls, ρ)
 
 /-- ctor ↦ (its param types, tyctor TVs) -/
 def ctorTypeInfo (tyDecls : TyMap)

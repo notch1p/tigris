@@ -1,0 +1,4 @@
+-- no recursion in abbrev. otherwise we get μ
+abbrev T = Int -> T
+
+let main = 1

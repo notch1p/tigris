@@ -1,0 +1,4 @@
+-- noninferrable
+type T = MkT 'a
+
+let main = 1

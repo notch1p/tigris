@@ -1,0 +1,11 @@
+class Functor (f : Type -> Type) where
+  fmap : forall a b, (a -> b) -> f a -> f b
+class Show a where
+  show : a -> String
+type List a = Nil | Cons a (List a)
+
+-- we forgot to do kind check here, previously.
+instance forall a [Functor a], Show (List a) where
+  show x = "x"
+
+let main = 1

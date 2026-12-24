@@ -1,0 +1,4 @@
+-- bindings sharing a primed variable are typed together (OCaml: both int -> int).
+let f = (fun x => x + 1 : 'a -> 'a) and g = (fun y => y : 'a -> 'a)
+
+let main = g true

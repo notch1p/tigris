@@ -2,37 +2,29 @@ import Tigris.typing.ttypes
 import Tigris.parsing.types
 import Tigris.lexing
 
-structure ParamInfo where
-  ordered : Array (String × Kind)
-  /-- Local binder kinds (mirrors `ordered`). -/
-  kinds : Std.HashMap String Kind
-deriving Repr
-@[inline] def ParamInfo.empty : ParamInfo := ⟨#[], {}⟩
+/-! We have moved all semantic-related stuffs to the typechecker. The type parser
+is now purely syntactic.
 
-def ParamInfo.merge : ParamInfo -> ParamInfo -> ParamInfo
-  | ⟨ordered₁, kinds₁⟩, ⟨ordered₂, kinds₂⟩ =>
-    { ordered := ordered₂.foldl (init := ordered₁) fun a ord =>
-        if let some idx := ordered₁.findIdx? $ (·.1 == ord.1) then
-          a.set! idx ord
-        else a.push ord
-    , kinds := kinds₁ ∪ kinds₂}
-instance : Union ParamInfo := ⟨.merge⟩
-instance : EmptyCollection ParamInfo := ⟨.empty⟩
+AI: an uppercase name is a `TCon`, a lowercase one a `TVar (.named _)`.
+Whether they are in scope is checked by the typechecker: type constructors
+by kinding (`kindOf`), type variables by the renamer (freshen.lean), redefinitions and
+recursive abbreviations by the declaration pass (`inferToplevelC`). Forward references in a
+mutual block need nothing here either, since the block is one declaration group.
+A record declaration is only marked (`TyDecl.record?`): literals and patterns are resolved
+against it by the typechecker.
+
+AI: Previously the parser kept a table of declared types (`PEnv.tys`, forward references in
+`undTy`) and threaded the binders in scope (`ParamInfo`) to do those checks itself, and a
+table of record fields (`PEnv.recordFields`) to desugar records. -/
 
 namespace Parsing
 namespace PType open Parsing Lexing MLType Parser Parser.Char Lexing
 variable {σ}
 
-def getTyFlag (name : String) : TParser σ $ Option Bool := do
-  get <&> (·.1.tys.find? name)
-
 mutual
-/-- Atomic kind: `Type` or a parenthesized kind. -/
 partial def kindAtom : TParser σ Kind :=
   (kw "Type" $> Kind.type) <|> parenthesized kindArrow
 
-/-- Right-associative arrow chain of kinds: `Type`, `Type -> Type`,
-`(Type -> Type) -> Type`, … -/
 partial def kindArrow : TParser σ Kind := do
   let lhs <- kindAtom
   (ARROW *> kindArrow >>= fun rhs => pure (.karr lhs rhs)) <|> pure lhs
@@ -46,17 +38,22 @@ def freshKV : TParser σ Kind := do
   let n <- modifyGet fun (pe@{nxtK,..}, s) => (nxtK, ({pe with nxtK := nxtK + 1}, s))
   return .kvar n
 
-def parseKV : TParser σ (String × Kind) := ID >>= fun id => (id, ·) <$> freshKV
+/-- OCaml style 'a 'b ... Note that these w/o a forall are just mvs.
+see also freshen.lean. -/
+def binderID : TParser σ String := PRIMED <|> ID
+
+def parseKV : TParser σ (String × Kind) := binderID >>= fun id => (id, ·) <$> freshKV
 
 def parseParam : TParser σ (String × Kind) := parseKV <? parenthesized do
-  let id <- ID
+  let id <- binderID
   if <- test COLON then
     spaces
     let k <- parseKind
     pure (id, k)
   else (id, ·) <$> freshKV
 
-def parseParams : TParser σ ParamInfo := do
+/-- binders of a declaration or a `forall`, with their kinds (a kind mv when unannotated). -/
+def parseParams : TParser σ (Array (String × Kind)) := do
   let ps <- takeMany parseParam
   if ps.hasDuplicates Prod.fst then
     error "duplicate type parameter name\n"
@@ -64,178 +61,146 @@ def parseParams : TParser σ ParamInfo := do
   if ps.any (String.isUpperInit ∘ Prod.fst) then
     error "bound type constructors/variables must begin with lowercase letter\n"
     throwUnexpected
-  let kinds := ps.foldl (fun m (n, k) => m.insert n k) {}
-  return {ordered := ps, kinds}
+  return ps
 
-def registerTy (name : String) (mt : Bool) (flag := true) : TParser σ Unit := do
-  if <- modifyGet fun orig@(st@{tys,..}, l) =>
-    match tys.find? name with
-    | none =>
-      (true, {st with tys := tys.insert name flag}, l)
-    | some k =>
-      if mt then
-        if !k && flag then (true, {st with tys := tys.insert name flag}, l)
-        else (true, orig)
-      else
-        let err := Logging.error
-          s!"types are dynamically scoped: for this reason {name} may not be redefined.\n"
-        (false, st, l ++ err)
-  then return ()
-  else throwUnexpected
+def binders (ps : Array (String × Kind)) : List TV :=
+  ps.foldr (.cons ∘ .named ∘ Prod.fst) []
+def declParams (ps : Array (String × Kind)) : Array (TV × Kind) :=
+  ps.map fun (n, k) => (.named n, k)
+attribute [always_inline] binders declParams
 
 mutual
-/--
-- `TCon` for upper-case tyctors,
-- `TVar` for local lowercase tvs
-- placeholder `TCon` for forward-referencing in mutual block. -/
-partial def tyCtor (param : ParamInfo) : TParser σ MLType := do
-  let id <- ID
-  if id.isUpperInit then return TCon id
-  else
-    match param.kinds[id]? with
-    | some _ => return TVar (.named id)
-    | none =>
-      error s!"unbound type variable {id}\n"
-      throwUnexpected
 
-partial def tyApps (mt : Bool) (param : ParamInfo) : TParser σ MLType := withExpected "type term" do
-  let hd <- tyAtom mt param
+partial def tyCtor : TParser σ MLType := ((TVar ∘ .named) <$> PRIMED) <|> do
+  let id <- ID
+  return if id.isUpperInit then TCon id else TVar (.named id)
+
+partial def tyApps : TParser σ MLType := withExpected "type term" do
+  let hd <- tyAtom
   match hd with
-  | .TCon h =>
-    match <- getTyFlag h with
-    | some _ => .mkApp (.TCon h) <$> Array.toList <$> takeMany (tyAtom mt param) -- btype
-    | none =>
-      if mt then -- Forward reference
-        modify fun (pe@{undTy,..}, s) => ({pe with undTy := h :: undTy}, s)
-        let args <- takeMany $ tyAtom mt param
-        registerTy h mt false
-        return .mkApp (.TCon h) args.toList
-      else error s!"undefined type {h}\n"; throwUnexpected
-  | .TVar v => .mkApp (.TVar v) <$> Array.toList <$> takeMany (tyAtom mt param)
+  | .TCon _ | .TVar _ => .mkApp hd <$> Array.toList <$> takeMany tyAtom -- btype
   | _ => return hd
 
-partial def tyProd (mt : Bool) (param : ParamInfo) : TParser σ MLType := do
-  let t₁ <- tyApps mt param
-  let tn <- takeMany (ws (char '×' <|> char '*') *> tyApps mt param)
+partial def tyProd : TParser σ MLType := do
+  let t₁ <- tyApps
+  let tn <- takeMany (ws (char '×' <|> char '*') *> tyApps)
   return (t₁ :: tn.toList).foldr1 TProd (List.cons_ne_nil _ _)
 
-partial def tyArrow (mt : Bool) (param : ParamInfo) : TParser σ MLType := do
-  let lhs <- tyProd mt param
-  (ARROW *> tyArrow mt param >>= fun rhs => pure $ TArr lhs rhs) <|> pure lhs
+partial def tyArrow : TParser σ MLType := do
+  let lhs <- tyProd
+  (ARROW *> tyArrow >>= pure ∘ TArr lhs) <|> pure lhs
 
-/-- Nested forall (rank-n): binders only. only the outermost tyforall can have predicates. -/
-partial def tyForallN (mt : Bool) (param : ParamInfo) : TParser σ MLType :=
-  (optionD ((FORALL <|> FORALL') *> parseParams) ∅) >>= fun param' =>
-    if param'.ordered.isEmpty then tyCtor param <|> parenthesized (tyArrow mt param)
+/-- Currently only the outermost tyforall can have predicates. -/
+partial def tyForallN : TParser σ MLType :=
+  (optionD ((FORALL <|> FORALL') *> parseParams) #[]) >>= fun ps =>
+    if ps.isEmpty then tyCtor <|> parenthesized tyArrow
     else do
-      let param := param ∪ param'; COMMA
-      .TSch <$> .Forall (param'.ordered.foldr (.cons ∘ .named ∘ Prod.fst) []) [] <$> tyArrow mt param
+      COMMA
+      .TSch <$> .Forall (binders ps) [] <$> tyArrow
 
-partial def tyAtom (mt : Bool) (param : ParamInfo) : TParser σ MLType := tyForallN mt param
+partial def tyAtom : TParser σ MLType := tyForallN
 end
 
 def tyEmpty : TParser σ TyDecl := do
-  TYPE let tycon <- ID let {ordered,..} <- parseParams;
-  return {tycon, param := ordered.map fun (n, k) => (.named n, k), ctors := #[]}
+  TYPE let tycon <- ID let ps <- parseParams;
+  return {tycon, param := declParams ps, ctors := #[]}
 
 @[inline, always_inline]
-def tyExp (paramInfo : ParamInfo := ∅) : TParser σ MLType := tyArrow false paramInfo
+def tyExp : TParser σ MLType := tyArrow
 
-def tyPred (param : ParamInfo) : TParser σ Pred := do
-  let ty <- tyArrow false param
+def tyPred : TParser σ Pred := do
+  let ty <- tyArrow
   match ty with
   | .TApp (.TCon s) l => return ⟨s, l⟩
   | .TCon s           => return ⟨s, []⟩
   | _ => error s!"not a valid predicate" *> throwUnexpected
-@[inline] def tyPreds (param : ParamInfo) : TParser σ (Array Pred) := sbrack $ sepBy1 COMMA $ tyPred param
+@[inline] def tyPreds : TParser σ (Array Pred) := sbrack $ sepBy1 COMMA tyPred
 
-def tyForall (mt : Bool) (param : ParamInfo) : TParser σ MLType := do
-  let param'@{ordered,..} <- optionD ((FORALL <|> FORALL') *> parseParams) ∅
-  let param := param ∪ param'
-  let pred <- optionD (tyPreds param) #[] <&> Array.toList
-  if ordered.isEmpty && pred.isEmpty then tyArrow mt param
+def tyForall : TParser σ MLType := do
+  let ps <- optionD ((FORALL <|> FORALL') *> parseParams) #[]
+  let pred <- optionD tyPreds #[] <&> Array.toList
+  if ps.isEmpty && pred.isEmpty then tyArrow
   else
     COMMA
-    .TSch <$> .Forall (ordered.foldr (.cons ∘ .named ∘ Prod.fst) []) pred <$> tyArrow mt param
+    .TSch <$> .Forall (binders ps) pred <$> tyArrow
 
-def tyField (mt : Bool) (param : ParamInfo) : TParser σ (Symbol × MLType) := do
-  let id <- ID; COLON; let ty <- tyForall mt param
+/-- field decl allows new operators. -/
+def tyField (cls? : Bool) : TParser σ (Symbol × MLType) := do
+  let id <- fieldName; COLON; let ty <- tyForall
+  if cls? && !startsLikeId id then updateIfKnownD id (.Var id)
   return (id, ty)
 
 def tyScheme : TParser σ Scheme := do
-  let param@{ordered,..} <- optionD ((FORALL <|> FORALL') *> parseParams) ∅
-  let pred <- optionD (tyPreds param) #[] <&> Array.toList
-  if !ordered.isEmpty || !pred.isEmpty then COMMA
-  .Forall (ordered.foldr (.cons ∘ .named ∘ Prod.fst) []) pred <$> tyExp param
+  let ps <- optionD ((FORALL <|> FORALL') *> parseParams) #[]
+  let pred <- optionD tyPreds #[] <&> Array.toList
+  if !ps.isEmpty || !pred.isEmpty then COMMA
+  .Forall (binders ps) pred <$> tyExp
 
-def tyInstScheme : TParser σ (Scheme × ParamInfo) := do
-  let param@{ordered,..} <- optionD ((FORALL <|> FORALL') *> parseParams) ∅
-  let pred <- optionD (tyPreds param) #[] <&> Array.toList
-  if !ordered.isEmpty || !pred.isEmpty then COMMA
-  (·, param) <$> .Forall (ordered.foldr (.cons ∘ .named ∘ Prod.fst) []) pred <$> tyExp param
-
-def tyRecord (tycon : String) (param : ParamInfo) (mt : Bool) (offside? : Bool)
+def tyRecord (tycon : String) (ps : Array (String × Kind)) (offside? : Bool) (cls? : Bool)
   : TParser σ TyDecl := withExpected "structure declaration" do
   let fields <-
-    if offside? then alignedBindings (tyField mt param)
-    else sepBy COMMA (tyField mt param)
+    if offside? then alignedBindings (tyField cls?)
+    else sepBy COMMA (tyField cls?)
   let (fids, tys) := fields.unzip
   if fids.hasDuplicates id then
     error "duplicated fields not allowed in structure definition\n"
     throwUnexpected
-
-  registerTy tycon mt
-
-  modify fun (st@{recordFields,..}, l) =>
-    ({st with recordFields := recordFields.insert tycon fids}, l)
   return  { tycon
-          , param := param.ordered.map fun (n, k) => (.named n, k)
-          , ctors := #[(tycon, fields.toList, tys.size)]}
+          , param := declParams ps
+          , ctors := #[(tycon, fields.toList, tys.size)]
+          , record? := true }
 
-def tyDecl (mt : Bool) : TParser σ TyDecl := withExpected "type declaration" do
+def tyDecl : TParser σ TyDecl := withExpected "type declaration" do
   let cls? <- TYPE?
   let tycon <- ID
   if tycon.isUpperInit then
-    let param <- parseParams;
+    let ps <- parseParams;
     first
       [ EQ *> do
           if <- test (kwOpExact "{") then
-            let tydecl <- tyRecord tycon param mt false <* kwOpExact "}"
+            let tydecl <- tyRecord tycon ps false cls? <* kwOpExact "}"
             return {tydecl with cls?}
           else
-            registerTy tycon mt
-            let hd <- (optional BAR *> ctor mt param)
-            let tl <- takeMany (BAR *> ctor mt param)
-            return {tycon, param := param.ordered.map fun (n, k) => (.named n, k), ctors := #[hd] ++ tl, cls?}
-      , WHERE *> tyRecord tycon param mt true <&> fun tydecl => {tydecl with cls?}
-      , registerTy tycon mt *>
-        pure {tycon, param := param.ordered.map fun (n, k) => (.named n, k), ctors := {}}
-      ]
+            let hd <- (optional BAR *> ctor)
+            let tl <- takeMany (BAR *> ctor)
+            return {tycon, param := declParams ps, ctors := #[hd] ++ tl, cls?}
+      , WHERE *> tyRecord tycon ps true cls? <&> ({· with cls? : TyDecl})
+      , pure {tycon, param := declParams ps, ctors := {}} ]
 
   else
     error "type constructor must begin with an uppercase letter\n"
     throwUnexpected
 where
-  ctor mt param := do
-    let cname <- ID
-    if cname.isUpperInit then
+  ctor : TParser σ (Symbol × List (Symbol × MLType) × Nat) := do
+    -- allows new operators. Same as let.
+    if let some (l, op, r) <- option? infixCtor then
+      markCtorOp op
+      return (op, [(s!"{op}_0", l), (s!"{op}_1", r)], 2)
+    let (isOp, cname) <- ((true, ·) <$> opToken) <|> ((false, ·) <$> ID)
+    if isOp then markCtorOp cname
+    if isOp || cname.isUpperInit then
       -- atype
-      let args <- takeMany (parenthesized (tyForall mt param) <|> tyAtom mt param)
-      let (namedArgs, _) := args.foldr (fun s (a, i) => ((s!"cname_{i}", s) :: a, i + 1)) ([], 0)
+      let args <- takeMany (parenthesized tyForall <|> tyAtom)
+      let (namedArgs, _) := args.foldr (fun s (a, i) => ((s!"{cname}_{i}", s) :: a, i + 1)) ([], 0)
       return (cname, namedArgs, args.size)
     else
       error "value constructor must begin with an uppercase letter\n"
       throwUnexpected
+  /-- `t₁ op t₂` -/
+  infixCtor : TParser σ (MLType × Symbol × MLType) := do
+    let l <- tyApps
+    let op <- hspaces *> potentialOp
+    if startsLikeId op || (reservedOp.find? op).isSome || op ∈ ["=", ":="] then throwUnexpected
+    return (l, op, <- tyApps)
 
-/-- recursive abbreviation is a parse error. -/
+/-- recursive abbreviations are rejected by the declaration pass. -/
 def tySyn : TParser σ TyDecl := withExpected "type abbreviation" do
   ABBREV
   let tycon <- ID
   if tycon.isUpperInit then
-    let param <- parseParams; EQ
-    let rhs <- tyExp param -- tyExp checks for unbound types
-    registerTy tycon false
-    return { tycon, param := param.ordered.map fun (n, k) => (.named n, k), ctors := #[], rhs := some rhs }
+    let ps <- parseParams; EQ
+    let rhs <- tyExp
+    return { tycon, param := declParams ps, ctors := #[], rhs := some rhs }
   else
     error "type constructor must begin with an uppercase letter\n"
     throwUnexpected

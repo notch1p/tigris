@@ -1,0 +1,19 @@
+-- ocaml/lean style annotations. also has implicit inference.
+-- note that we changed the semantics of let ... : ty = rhs to be that rhs is of type ty.
+type List a = Nil | Cons a (List a)
+
+let ident (x : a) = x                                  -- partial: forall a, a -> _
+let k (x : a) : a = x                                  -- complete
+let inc (x : 'a) = x + 1                               -- primed: flexible, 'a = Int
+let five x : Int = x                                   -- the result's type
+let ap (f : a -> b) (x : a) = f x
+let rec len (l : List a) = match l with                -- recursive, partial
+  | Nil => 0
+  | Cons _ t => 1 + len t
+let both = fun (g : forall a, a -> a) => (g 1, g true) -- rank-2 binder
+
+let main =
+  match (ident true, both ident) with
+  | (true, (one, true)) =>
+    k 2 + inc 3 + five 4 + ap (fun y => y * 2) 5 + len (Cons 1 (Cons 2 Nil)) + one
+  | _ => 0                                             -- 2 + 4 + 4 + 10 + 2 + 1

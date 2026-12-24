@@ -1,0 +1,4 @@
+-- two rigid type variables are two types.
+let f (x : a) (y : b) = if true then x else y
+
+let main = 1

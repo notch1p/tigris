@@ -1,0 +1,6 @@
+mutual
+type Tree a = Leaf | Node a (Forest a)
+type Forest a = Nil | Cons (Tree a) (Forist a)
+end
+
+let main = 1

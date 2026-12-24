@@ -1,6 +1,7 @@
--- y is checked against k's domain, so its type mentions that rigid a:
--- generalizing it gave bad : forall a, (a -> a) -> Int, and bad (1 + _) ran.
-let k g : (forall a, a -> a) -> Int =
+-- y is checked against k's domain, so its type mentions that rigid a.
+-- generalizing it gave bad : forall a, (a -> a) -> Int then bad (1 + _) typed.
+-- in this case manually annotate y.
+let k (g : forall a, a -> a) : Int =
   if g true
   then g 1
   else 0

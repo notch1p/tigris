@@ -1,0 +1,23 @@
+-- implicit inference
+type List a = Nil | Cons a (List a)
+class Functor (f : Type -> Type) where
+  fmap : (a -> b) -> f a -> f b         -- forall a b, per method
+class Sz a where
+  sz : a -> Int
+
+let rec lmap g l =
+  match l with
+  | Nil => Nil
+  | Cons x xs => Cons (g x) (lmap g xs)
+instance Functor List where fmap = lmap
+instance Sz Int where sz x = 1
+-- forall a [Sz a], Sz (List a)
+instance [Sz a], Sz (List a) where sz l = match l with | Nil => 0 | Cons x _ => 1 + sz x
+
+let id' : a -> a = fun x => x
+let total : [Sz a], a -> Int = fun x => sz x
+let twice : (forall a, a -> a) -> b -> b = fun g y => g (g y) -- higher ranked must be annotated
+
+let main =
+  match (id' true, twice id' (fmap (fun x => x + 1) (Cons 1 (Cons 2 Nil)))) with
+  | (b, l) => if b then total l + total (Cons l Nil) else 0

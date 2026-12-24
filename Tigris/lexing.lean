@@ -21,15 +21,15 @@ namespace Lexing open Parser Parser.Char
 def alphanum' [Parser.Stream σ Char] [Parser.Error ε σ Char] [Monad m]
   : ParserT ε σ Char m Char :=
   withErrorMessage "expected letter or digit character or \'" do
-    tokenFilter fun c => c.isAlphanum || c.isGreek || c.isSubscript || c == '\'' || c == '_' || c == '!' || c == '?'
+    tokenFilter fun c => c.isAlphanum || c.isGreek || c.isSubscript || c == '\'' || c == '_' || c == '·' || c == '!' || c == '?'
 def alphanum'' [Parser.Stream σ Char] [Parser.Error ε σ Char] [Monad m]
   : ParserT ε σ Char m Char :=
   withErrorMessage "expected letter or digit character or \'" do
-    tokenFilter fun c => c.isAlphanum || c.isGreek || c.isSubscript || c == '\'' || c == '_' || c == '!' || c == '?' || c == '-' || c == '/'
+    tokenFilter fun c => c.isAlphanum || c.isGreek || c.isSubscript || c == '\'' || c == '_' || c == '·' || c == '!' || c == '?' || c == '-' || c == '/'
 def alpha' [Parser.Stream σ Char] [Parser.Error ε σ Char] [Monad m]
   : ParserT ε σ Char m Char :=
   withErrorMessage "expected alphabetic character" do
-    tokenFilter fun c => c.isSubscript || c.isGreek || if c >= 'a' then c <= 'z' else c == '_' || c >= 'A' && c <= 'Z'
+    tokenFilter fun c => c.isSubscript || c.isGreek || if c >= 'a' then c <= 'z' else c == '_' || c == '·' || c >= 'A' && c <= 'Z'
 def oneOf [Parser.Stream σ Char] [Parser.Error ε σ Char] [Monad m] (l : List Char)
   : ParserT ε σ Char m Char := withBacktracking $ withErrorMessage s!"expected one of {l}" $ tokenFilter (· ∈ l)
 
@@ -296,6 +296,8 @@ open ASCII in private def IDlower' : TParser σ String :=
 @[inline, always_inline] def IDlower : TParser σ Symbol := spaces *> IDlower'
 @[inline, always_inline] def ID : TParser σ Symbol := spaces *> ID'
 @[inline, always_inline] def IDcol : TParser σ $ Nat × Symbol := spaces *> (· , ·) <$> currentColAbs <*> ID'
+/-- 'a 'b ... -/
+@[inline, always_inline] def PRIMED : TParser σ Symbol := spaces *> (("'" ++ ·) <$> (char '\'' *> ID'))
 
 def intLit := @ASCII.parseInt
 def strLit : TParser σ String :=
@@ -431,6 +433,34 @@ end Lexing
 
 namespace Parsing open Lexing Parser
 
+/-- get the column of the first token on this line. non-consuming -/
+def lineIndent : TParser σ Nat := do
+  let ({lastEol,..}, _) <- get
+  let pos <- getPosition
+  setPosition ⟨lastEol⟩
+  let ind <- indentCol
+  setPosition pos
+  return ind
+
+/-- get the base column of a construct denoted by a keyword s. If s starts a line, the column is s',
+otherwise it is the current line's indentation.
+
+```lean
+  sz l = match l with
+    | Nil => 0        -- past `sz`'s line, left of `match`
+    | Cons _ t => 1 + sz t
+instance Sh Int where
+  sh x =
+    f                 -- past the line of `where`, which is not at its start
+      x
+```
+-/
+def kwFloor (s : String) : TParser σ (Nat × Nat) := do
+  let col <- kwCol s
+  let ind <- lineIndent
+  return (col, min col ind.succ)
+
+
 def alignedBindings (bindingParser : TParser σ α) (strict := true) : TParser σ $ Array α :=
   hspaces *> option? (lookAhead eol1) >>=
     fun
@@ -439,14 +469,14 @@ def alignedBindings (bindingParser : TParser σ α) (strict := true) : TParser �
     | none   => withInlineBlock (p := aligned1 bindingParser) =<< currentColAbs
 
 /--
-where-block bindings. The column is captured and passed to
-bindingParser so a binding's RHS may begin on the next line indented merely
-past where rather than past the binding's own column. See also `eqRhs`.
+where-block bindings. The floor of `where` (kwFloor) is passed to bindingParser so a binding's
+RHS may begin on the next line indented merely past it rather than past the binding's own column.
+See also `eqRhs`.
 -/
 @[inline]
 def whereBindings (bindingParser : Nat -> TParser σ α) : TParser σ $ Array α := do
-  let col <- kwCol "where"
-  alignedBindings (bindingParser col) false
+  let (_, floor) <- kwFloor "where"
+  alignedBindings (bindingParser floor) false
 
 /--
 - Parse 1+ BARs
@@ -493,12 +523,16 @@ where f
 
 See also Parsing.eqRhs from Tigris.pexpSimple.
 -/
-def barBranches (branchParser : TParser σ α) (baseCol : Nat) : TParser σ $ Array α :=
-  takeMany1 do
+def barBranches (branchParser : TParser σ α) (baseCol : Nat) : TParser σ $ Array α := do
+  let (altCol, b) <- branch baseCol
+  let bs <- takeMany (Prod.snd <$> branch altCol)
+  return #[b] ++ bs
+where
+  branch (atLeast : Nat) : TParser σ (Nat × α) := do
     dumbspaces
     let col <- currentColAbs
-    if col < baseCol then throwUnexpected -- ad-hoc dedent through backtracking. this proves hardcoding separators
+    if col < atLeast then throwUnexpected -- ad-hoc dedent through backtracking. this proves hardcoding separators
     BAR                                   -- in aligned* combinators is a dumb idea.
-    withInlineBlock col branchParser
+    (col, ·) <$> withInlineBlock col branchParser
 
 end Parsing

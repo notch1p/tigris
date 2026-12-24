@@ -28,32 +28,29 @@
     (%apply-slow c (list a1 a2))))
 
 ; ftype
-(declaim (ftype (function (integer integer) integer) |fn-20|))
+(declaim (ftype (function (integer integer) integer) |fn-18|))
 
 (declaim (ftype (function (t) clos) |unwrapBoxed-8|))
 
-(declaim (type clos |unboxedAdd'-13|))
+(declaim (type clos |unboxedAdd'-11|))
 
-(declaim (type cons |main-15|))
+(declaim (type cons |main-13|))
 
 ; body
-(defun |fn-20| (|?x₀-4| |?x₁-5|)
+(defun |fn-18| (|?x₀-4| |?x₁-5|)
   (%int+ |?x₀-4| |?x₁-5|))
 
 (defun |unwrapBoxed-8| (|?x₀-9|)
   |?x₀-9|)
 
 (defparameter |boxedAdd-2|
-  (%clos (function |fn-20|) 2))
+  (%clos (function |fn-18|) 2))
 
-(defparameter |pb#11-12|
+(defparameter |unboxedAdd'-11|
   |boxedAdd-2|)
 
-(defparameter |unboxedAdd'-13|
-  |pb#11-12|)
-
-(defparameter |main-15|
-  (let* ((|app-16| (|unwrapBoxed-8| |boxedAdd-2|))
-         (|app-17| (gapply2 |app-16| 20 20))
-         (|app-18| (gapply2 |unboxedAdd'-13| 30 30)))
-     (cons |app-17| |app-18|)))
+(defparameter |main-13|
+  (let* ((|app-14| (|unwrapBoxed-8| |boxedAdd-2|))
+         (|app-15| (gapply2 |app-14| 20 20))
+         (|app-16| (gapply2 |unboxedAdd'-11| 30 30)))
+     (cons |app-15| |app-16|)))

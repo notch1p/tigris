@@ -14,7 +14,7 @@ def strip : String.Slice -> String.Slice :=
   ∘ .dropWhile    (pat := not ∘ Char.isWhitespace)
 
 def parsePred (s : String.Slice) (pe : PEnv) : IO (List TV × Pred × List Pred) :=
-  match runST fun _ => parseInstScheme <* Parser.endOfInput |>.run s |>.run (pe, "") with
+  match runST fun _ => parseInstScheme <* Parser.endOfInput |>.run s |>.run (pe.startInput, "") with
   | (Parser.Result.ok _ p, _) => return p
   | (Parser.Result.error _ e, (_, l)) => println l *> throwServerError (toString e)
 where parseInstScheme {σ} : TParser σ (List TV × Pred × List Pred) :=
@@ -81,15 +81,16 @@ def main (fs : List String) : IO Unit := do
       try
         let sbuf := strip buf
         let (vs, p, ctx) <- parsePred sbuf es.PE
-        -- freshen the query's binders as well. (mkSkol needs ids)
-        let ((vs, p, ctx), (n', _)) :=
-          runST fun _ => (do
-            let vs' <- vs.mapM freshenTV
-            let args' <- p.args.mapM freshenT
-            let ctx' <- ctx.mapM freshenP
-            return (vs', {p with args := args'}, ctx'))
-          |>.run (es.E.nextTV, ∅)
-        esRef.set {es with E := {es.E with nextTV := n'}}
+        -- freshen the query's binders as well (mkSkol needs ids); like an instance head,
+        -- a query without a forall quantifies its variables implicitly
+        let ((vs, p, ctx), fs) <- IO.ofExcept $
+          runEST fun σ => (show FreshenM σ _ from do
+            modify ({· with primedOk := false})
+            let .Forall vs ctx head <- freshenAnnotS (.Forall vs ctx (MLType.mkApp (.TCon p.cls) p.args))
+            let args := match head with | .TApp _ args => args | _ => []
+            return (vs, {p with args}, ctx))
+          |>.run {next := es.E.nextTV}
+        esRef.set {es with E := {es.E with nextTV := fs.next}}
         if vs.isEmpty then
           let (.Ascribe (.Var inst) _) <- Resolve.resolvePred es.E p |> IO.ofExcept
                                         | throwServerError "#synth: impossible"

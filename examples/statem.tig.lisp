@@ -7,8 +7,14 @@ let i_Monad_0 : ∀s, Monad (Λa. s → s × a) =
         fun m : s → s × a₄ =>
           fun f : a₄ → s → s × b₁ =>
             fun st : s =>
-              match m st with
-              | (st2, x) => f x st2
+              let ?p₀ : s × a₄ = m st
+              and st2 : s =
+                match ?p₀ with
+                | (st2, x) => st2
+              and x : a₄ =
+                match ?p₀ with
+                | (st2, x) => x
+              in f x st2
 
 let main : Int × Int =
   let rd_Monad_0 : Monad (Λa. Int → Int × a) = i_Monad_0@Int
@@ -67,40 +73,41 @@ let main : Int × Int =
     (%apply-slow c (list a1 a2))))
 
 ; ftype
-(declaim (ftype (function (t t) cons) |fn-26|))
+(declaim (ftype (function (t t) cons) |fn-32|))
 
-(declaim (ftype (function (clos clos t) cons) |fn-27|))
+(declaim (ftype (function (clos clos t) cons) |fn-33|))
 
-(declaim (ftype (function (integer) clos) |fn-28|))
+(declaim (ftype (function (integer) clos) |fn-34|))
 
 (declaim (type |Monad| |i_Monad_0-2|))
 
-(declaim (type cons |main-16|))
+(declaim (type cons |main-22|))
 
 ; body
-(defun |fn-26| (|x-4| |st-5|)
+(defun |fn-32| (|x-4| |st-5|)
   (cons |st-5| |x-4|))
 
-(defun |fn-27| (|m-8| |f-9| |st-10|)
-  (let* ((|app-11| (gapply1 |m-8| |st-10|))
-         (|fst-12| (car |app-11|))
-         (|snd-13| (cdr |app-11|)))
-     (gapply2 |f-9| |snd-13| |fst-12|)))
+(defun |fn-33| (|m-8| |f-9| |st-10|)
+  (let* ((|app-11| (gapply1 |m-8| |st-10|)))
+     (labels ((|κ-12| (|v-13|)
+                (labels ((|κ-14| (|v-15|) (gapply2 |f-9| |v-15| |v-13|)))
+                   (let* ((|snd-18| (cdr |app-11|))) (|κ-14| |snd-18|)))))
+        (let* ((|fst-19| (car |app-11|))) (|κ-12| |fst-19|)))))
 
-(defun |fn-28| (|x-21|)
-  (let* ((|π-23| (%int+ |x-21| 1)))
+(defun |fn-34| (|x-27|)
+  (let* ((|π-29| (%int+ |x-27| 1)))
      (%clos (lambda (|g0|)
-         (|fn-26| |π-23| |g0|))
+         (|fn-32| |π-29| |g0|))
        1)))
 
 (defparameter |i_Monad_0-2|
-  (let* ((|fn-3| (%clos (function |fn-26|) 2))
-         (|fn-7| (%clos (function |fn-27|) 3)))
+  (let* ((|fn-3| (%clos (function |fn-32|) 2))
+         (|fn-7| (%clos (function |fn-33|) 3)))
      (|mk/Monad| |fn-3| |fn-7|)))
 
-(defparameter |main-16|
-  (let* ((|app-19| (%clos (lambda (|g1|)
-               (|fn-26| 1 |g1|))
+(defparameter |main-22|
+  (let* ((|app-25| (%clos (lambda (|g1|)
+               (|fn-32| 1 |g1|))
              1))
-         (|fn-20| (%clos (function |fn-28|) 1)))
-     (|fn-27| |app-19| |fn-20| 42)))
+         (|fn-26| (%clos (function |fn-34|) 1)))
+     (|fn-33| |app-25| |fn-26| 42)))

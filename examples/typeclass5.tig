@@ -9,7 +9,7 @@ instance Functor Option where
   | Some a => Some (f a)
   | None => None
 
-let rec listMap f : forall a b, (a -> b) -> List a -> List b
+let rec listMap (f : a -> b) : List a -> List b
   | Nil => Nil
   | x :: xs => f x :: listMap f xs
 

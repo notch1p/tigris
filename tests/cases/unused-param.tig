@@ -1,0 +1,8 @@
+-- unused param gets dropped erroneously earlier. in this case f was turned 7.
+type List a = Nil | Cons a (List a)
+class Show a where show : a -> String
+instance Show (List a) where show l = "list"
+
+let f : List Int -> Int = fun l => 7
+
+let main = (f Nil, show (Cons 1 Nil))

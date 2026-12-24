@@ -1,5 +1,5 @@
 -- y's type is Nil's element type, an mv created before the annotation's
--- check: it must not be solved to the annotation's rigid a -> a.
+-- check. it must not be solved to the annotation's rigid a -> a (skolem escape).
 -- (the old rigid set of pattern-bound vars caught this one; the level check does now)
 type List a = Nil | Cons a (List a)
 

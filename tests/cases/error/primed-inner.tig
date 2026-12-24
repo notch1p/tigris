@@ -1,0 +1,5 @@
+-- a primed variable belongs to the toplevel declaration: the inner let may not
+-- generalize it. Same as OCaml (at least in OCaml 4)
+let f = let g = (fun x => x : 'a -> 'a) in (g 1, g true)
+
+let main = 1

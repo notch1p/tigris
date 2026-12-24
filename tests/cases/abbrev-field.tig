@@ -1,0 +1,7 @@
+-- abbrev works with other type decls, previously we forgot to expand
+abbrev Id a = a
+type Wrap = MkW (Id Int)
+
+let main =
+  match MkW 1 with
+  | MkW x => x + 1

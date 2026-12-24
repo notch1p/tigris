@@ -1,0 +1,25 @@
+-- infix binding
+
+infixr 90 "::"
+infixl 60 "<>"
+infixl 70 ":*"
+type List a = Nil | a :: List a
+type Pair = Int :* Int
+
+class Semi a where
+  (<>) : a -> a -> a
+instance Semi Int = {x <> y = x + y}
+
+type Ops where
+  (+.) : Int -> Int -> Int
+  scale : Int -> Int
+
+let o = {a +. b = a * b, scale x = x * 10}
+
+let rec len
+  | Nil => 0
+  | _ :: t => 1 + len t
+
+let main =
+  match 1 :: 2 :: Nil, 3 :* 4, o, 5 <> 6 with
+  | l, a :* b, {(+.) = f, scale = g}, s => len l + a * b + f 6 7 + g 1 + s -- 2+12+42+10+11

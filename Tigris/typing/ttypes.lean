@@ -1,6 +1,6 @@
 import Tigris.utils
 
-def dummyTyDecl : TyDecl := ⟨"__dummy", #[], #[], false, none⟩
+def dummyTyDecl : TyDecl := {tycon := "__dummy", param := #[], ctors := #[]}
 
 instance : Inhabited TyDecl := ⟨dummyTyDecl⟩
 
@@ -115,6 +115,21 @@ inductive TypingError
   | Duplicates (t : TV) (T : MLType)
   | KindMismatch (k₁ k₂ : Kind)
   | SkolemEscape (what : String) (t : MLType)
+  /-- an undeclared type constructor or class, or an unbound type variable.
+      `what` is capitalized: "Type", "Class", "Type variable". -/
+  | NotInScope (what : String) (name : String)
+  /-- a type constructor (or class) declared twice -/
+  | Redefined (name : String)
+  /-- a type abbreviation whose right-hand side mentions itself -/
+  | RecursiveAbbrev (name : String)
+  /-- an instance whose methods do not match its class's -/
+  | BadInstance (msg : String)
+  /-- a record literal or pattern that does not resolve to one record type's fields -/
+  | BadRecord (msg : String)
+  /-- a free primed type variable outside an expression's annotation -/
+  | PrimedOutside (name : String)
+  /-- a partial signature's type variable that did not stay rigid (see the Ascribe arms) -/
+  | RigidSig (msg : String)
 deriving Repr
 open Logging
 
@@ -133,6 +148,17 @@ instance : ToString TypingError where
        outside that annotation or argument."
   | .NoSynthesize s => s!"failed to synthesize {s}"
   | .Undefined s   => s!"Symbol\n  {s}\nis not in scope."
+  | .NotInScope what s => s!"{what}\n  {s}\nis not in scope."
+  | .Redefined s =>
+    s!"Type\n  {s}\nis already declared and may not be redefined: types are global, looked up by name."
+  | .RecursiveAbbrev s =>
+    s!"Type abbreviation\n  {s}\nrefers to itself. Abbreviations may not be recursive; use a data type instead."
+  | .BadInstance msg => s!"Invalid instance: {msg}"
+  | .BadRecord msg => s!"Invalid record: {msg}"
+  | .PrimedOutside s =>
+    s!"Primed type variable\n  {s}\nstands for a type to be inferred, so it can only appear in the annotation of an \
+       expression; a declaration's type variables are bound (write a plain one, or bind it with forall)."
+  | .RigidSig msg => msg
   | .WrongCardinal n => error s!"Incorrect cardinality. Expected {n}"
   | .NoRankN => s!"Rank-n types must have empty predicate contexts."
   | .NoMatchL v pat =>
@@ -168,9 +194,13 @@ structure Env where
   synTy : Std.HashMap String (List TV × MLType) := ∅
   /-- global tv counter. not used directly but to seed CState's counter, then FState's -/
   nextTV : Nat := 0
+  /-- types of an enclosing scope that is not a variable binding, counted in `fv Γ` so that
+      their variables are never generalized: a toplevel declaration's primed type variables,
+      in the let groups inside it (see freshen.lean and inferGroup) -/
+  pinned : List MLType := []
 deriving Repr
 
-instance : EmptyCollection Env := ⟨∅, ∅, ∅, ∅, ∅, 0⟩
+instance : EmptyCollection Env := ⟨∅, ∅, ∅, ∅, ∅, 0, []⟩
 abbrev Logger := String -- This is NOT how one should do logging.
                         -- but Lean doesn't really have a WriterT or MonadWriter
                         -- Lake has something similar, but that's in the build system.
@@ -280,8 +310,8 @@ instance [Rewritable α] : Rewritable (Array α) where
   apply := Array.map ∘ apply
   fv    := Array.foldr (fv · ∪ ·) ∅
 instance : Rewritable Env where
-  apply s e := {e with E := e.E.map fun _ v => apply s v}
-  fv      e := fv e.E.values
+  apply s e := {e with E := e.E.map (fun _ v => apply s v), pinned := e.pinned.map (apply s)}
+  fv      e := fv e.E.values ∪ fv e.pinned
 end Rewritable
 namespace MLType open Rewritable
 @[inline] def merge (s₁ s₂ : Subst) :=
@@ -325,6 +355,15 @@ partial def occursT : TV -> MLType -> Bool
   | a, TyLam x body => a != x && occursT a body
   | a, TSch (.Forall tvs ps t) =>
     !(tvs.any (· == a)) && (ps.any (·.args.any (occursT a)) || occursT a t)
+
+/-- does the type constructor (or class) `c` occur in the type? -/
+partial def occursCon (c : String) : MLType -> Bool
+  | TVar _ => false
+  | TCon d => c == d
+  | t₁ ->' t₂ | t₁ ×'' t₂ => occursCon c t₁ || occursCon c t₂
+  | TApp h as => occursCon c h || as.any (occursCon c)
+  | TyLam _ body => occursCon c body
+  | TSch (.Forall _ ps t) => ps.any (fun p => p.cls == c || p.args.any (occursCon c)) || occursCon c t
 
 mutual
 /--
@@ -398,7 +437,7 @@ def mkCurriedE (e : List (String × Scheme)) : Env :=
         if sym.startsWith "__"
         then p :: (sym.drop 2 |>.toString, .Forall c ps $ curry ty) :: a
         else p :: a
-  , ∅, ∅, ∅, ∅, 0⟩ -- TODO: modify clsInfo and instInfo
+  , ∅, ∅, ∅, ∅, 0, []⟩ -- TODO: modify clsInfo and instInfo
 
 
 abbrev defaultE : Env := mkCurriedE dE

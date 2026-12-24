@@ -1,0 +1,33 @@
+-- `(op)` names an operator wherever a name is given: a constructor (declared a constructor
+-- operator, so `x :: xs` is its pattern), a class method or record field, a binding; and as an
+-- expression or a pattern it denotes the operator. No name to bind it to with infixl/r.
+infixr 90 "::"
+infixl 60 "<>"
+type List a = Nil | (::) a (List a)
+type Pair = P Int Int
+
+class Semi a where
+  (<>) : a -> a -> a
+instance Semi Int where
+  x <> y = x + y
+instance Semi Pair where
+  (<>) (P a b) (P c d) = P (a <> c) (b <> d)
+
+type Ops where
+  (+.) : Int -> Int -> Int
+  zero : Int
+
+let rec len
+  | Nil => 0
+  | _ :: t => 1 + len t
+let rec sum l = match l with
+  | Nil => 0
+  | (::) x xs => x + sum xs
+let fold f z = f (f z z) z
+let o = {(+.) = fun x y => x * y, zero = 1}
+
+let main =
+  let two = (::) 1 (2 :: Nil)
+  match (P 1 2 <> P 3 4, o) with
+  | (P a b, {(+.) = f, zero}) =>
+    len two + sum two + a + b + fold (<>) 1 + f 6 7 + zero + (-) 10 3 -- 2+3+4+6+3+42+1+7

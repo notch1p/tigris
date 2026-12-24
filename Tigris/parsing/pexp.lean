@@ -6,15 +6,6 @@ open Expr Lexing Parser Parser.Char Pattern Associativity
 namespace Parsing
 variable {σ}
 
-def updateIfKnownD (sym : Symbol) (impl : Expr)
-  : TParser σ Unit :=
-  modify fun (s@{ops, ..}, l) =>
-    if let some ⟨_, prec, assoc, _⟩ := ops.find? sym
-    then ({s with ops := ops.insert sym ⟨sym, prec, assoc, η₂ impl⟩}, l)
-    else
-      let l := l ++ Logging.warn "No prior infix declaration found, using prec 50, leftAssoc.\n"
-      ({s with ops := ops.insert sym ⟨sym, 50, leftAssoc, η₂ impl⟩}, l)
-
 /-- Like updateIfKnownD but for the prefix table. -/
 def updateIfKnownPre (sym : Symbol) (impl : Expr)
   : TParser σ Unit :=
@@ -30,10 +21,6 @@ def updateInfix (sym : Symbol) (prec : Nat) (assoc : Associativity) (impl : Expr
   modify fun (s@{ops, ..}, l) =>
     let ops := ops.insert sym ⟨sym, prec, assoc, impl⟩
     ({s with ops}, l)
-
-def unwrapAnn : Option Scheme -> Expr -> Expr
-  | some sch, core => .Ascribe core (.TSch sch)
-  | none, core => core
 
 def infixlDecl : TParser σ Binding := withExpected "infixl operator declaration" do
   let kwCol <- kwCol "infixl"
@@ -98,66 +85,6 @@ def postfixDecl : TParser σ Binding := withExpected "postfix operator declarati
     return (s!"({op})ₚ", e)
   | _, _ => return ("_", CUnit)
 
-def letBody (floorCol : Nat) : Symbol -> Array Pattern -> Option Scheme -> TParser σ Binding :=
-  fun id pre ann? => do
-    match <- test (lookAhead BAR) with
-    | true =>
-      let a <- barBranches matchDiscr floorCol
-      let core := transMatch pre $ pointedExp a
-      return (id, unwrapAnn ann? core)
-    | false =>
-      let a <- eqRhs floorCol
-      let core := transMatch pre a
-      return (id, unwrapAnn ann? core)
-
-def let1Common
-  : (Symbol -> Array Pattern -> Option Scheme -> TParser σ Binding) -> TParser σ Binding :=
-  fun kont => do
-    let id <- funBinder'
-    let ann := option? (COLON *> PType.tyScheme)
-    match id with
-    | pid@(PVar id) =>
-      let pre <- takeMany funBinderID
-      if pre.isEmpty then
-        let pos <- getPosition
-        if let some op <- option? potentialOp then
-          if op ∈ ["=",":=", ":", "|"] then setPosition pos *> ann >>= kont id pre
-          else
-            if reservedOp.find? op |>.isSome
-            then error s!"operator {op} may not be redefined\n" *> throwUnexpected
-            let pre <- funBinder'
-            updateIfKnownD op (Var op)
-            let (_, e) <- kont op #[pid, pre] =<< ann
-            return (op, e)
-        else kont id pre =<< ann
-      else
-        kont id pre =<< ann
-    | _ =>
-      if let some op <- option? potentialOp' then
-        if reservedOp.find? op |>.isSome
-        then error s!"operator {op} may not be redefined\n" *> throwUnexpected
-        let pre <- funBinder'
-        updateIfKnownD op (Var op)
-        let (_, e) <- kont op #[id, pre] =<< ann
-        return (op, e)
-      else throwUnexpected
-
-def letrecBody (floorCol : Nat) : Symbol -> Array Pattern -> Option Scheme -> TParser σ Binding :=
-  fun id pre ann? => do
-    match <- test (lookAhead BAR) with
-    | true =>
-      let a <- barBranches matchDiscr floorCol
-      let core := Fix $ Fun id $ transMatch pre $ pointedExp a
-      return (id, unwrapAnn ann? core)
-    | false =>
-      let a <- eqRhs floorCol
-      if pre.isEmpty && !a matches Fun .. then
-        let core := transMatch pre a
-        return (id, unwrapAnn ann? core)
-      else
-        let core := Fix $ Fun id $ transMatch pre a
-        return (id, unwrapAnn ann? core)
-
 /--
 > Note that toplevel let has relaxed layout requirement and may not be _syntactically toplevel_
 > thus the parser is heavier due to letdecl/letexp backtracking.
@@ -183,24 +110,17 @@ let x = f                 let x = f
 ```
 -/
 def letDeclDispatch : TParser σ $ Array Binding := withExpected "let-declaration" do
-  let letCol <- kwCol "def" <|> kwCol "let"
-  let p <- test REC >>= fun | false => pure letBody | true => pure letrecBody
-  let b <- withInlineBlock letCol $ sepBy1 AND $ let1Common $ p letCol
+  let (letCol, floor) <- kwFloor "def" <|> kwFloor "let"
+  let rec? <- test REC
+  -- unified letexp and letdecl
+  let b <- Array.flatten <$> (withInlineBlock letCol $ sepBy1 AND $ binding floor rec?)
 
   option? (IN *> parseExpr) >>= fun -- only for REPL, avoids backtracking. not "true" letexp
   | some body => return #[("_", Let b body)]
   | none => do
-    let some b' <- option? $ whereBindings whereRec | pure b
-    return b' ++ b
-where whereRec (whereCol : Nat) := let1Common (letrecBody whereCol)
-
-def letPatDecl : TParser σ (Pattern × Expr) := withExpected "pattern declaration" do
-  let letCol <- kwCol "def" <|> kwCol "let"
-  if <- test REC then
-    warn "found non-variable pattern on the left hand side,\nThis declaration will be treated as a letdecl\n"
-  let pat <- Parsing.funBinder'
-  EQ; let exp <- withInlineBlock letCol parseExpr
-  return (pat, exp)
+    -- recursive, binds names only
+    let some b' <- option? $ whereBindings (binding · true) | pure b
+    return b'.flatten ++ b
 
 def value p := show TParser σ Binding from ("_", ·) <$> p
 
@@ -209,46 +129,22 @@ def externDecl : TParser σ TopDecl := withExpected "extern declaration" do
   COLON let sch <- PType.tyScheme
   return .extBind id name sch
 
-def instanceBinder (floorCol : Nat) : TParser σ Binding := do
-  let (fcol, f) <- IDcol
-  let pre <- takeMany funBinderID
-  match <- test (lookAhead BAR) with
-  | true =>
-    let a <- barBranches matchDiscr fcol
-    return (f, transMatch pre $ pointedExp a)
-  | false =>
-    let a <- eqRhs floorCol
-    return (f, transMatch pre a)
-
-def instanceExp (ctor : Symbol) (fs : Array Binding)
-  : TParser σ (Array $ String × Expr) := withExpected "instance body" do
-  let ({recordFields,..}, _) <- get
-  let some order := recordFields.get? ctor | error s!"unknown record {ctor}\n"; throwUnexpected
-  let mut mp : Std.HashMap String Expr := ∅
-  for (f, e) in fs do
-    if f ∈ mp then
-      error s!"duplicate fields '{f}' for record {ctor} literal\n"
-      throwUnexpected
-    mp := mp.insert f e
-  if order.any (not ∘ mp.contains) || mp.size != order.size then
-    error s!"record literal does not match field set of {ctor}\n"
-    throwUnexpected
-  return order.foldl (init := #[]) fun a s =>
-    a.push (s, mp.get! s)
+def instanceBinder (floorCol : Nat) : TParser σ Binding :=
+  fieldBinding floorCol "an instance's method"
 
 open PType in
+/-- Reordering methods happens in the typechecker now. -/
 def instanceDecl : TParser σ TopDecl := withExpected "instance declaration" do
   INSTANCE; optional COLON
-  let (.Forall _ ctxPreds ty) <- tyScheme
+  let (.Forall vars ctxPreds ty) <- tyScheme
   let (cname, args) <-
     match ty.getRightmost with
     | .TApp (.TCon cname) args => pure (cname, args)
     | .TCon cname              => pure (cname, [])
     | _ => error "not a valid class" *> throwUnexpected
-  let fs <- first
+  let methods <- first
     [ EQ *> braced (sepBy COMMA (instanceBinder 0))
     , whereBindings instanceBinder ]
-  let methods <- instanceExp cname fs
-  return .instBind {ctxPreds, cname, args, methods}
+  return .instBind {vars, ctxPreds, cname, args, methods}
 
 end Parsing

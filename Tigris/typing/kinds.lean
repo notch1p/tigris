@@ -55,10 +55,14 @@ def Kind.defaultKV : Kind -> Kind
   | t => t
 
 /-- recover the kind of a type. Notably:
+- TCon must be declared: this is the check for undefined types (the parser has none).
+  A group of declarations (a mutual block) registers its own constructors before
+  kinding their fields, so references among them resolve;
 - TApp constrains the head kind to a fresh arrow and checks the argument against its domain;
-- TArr/TProd components must be Type:
+- TArr/TProd components must be Type;
 - TyLam/TSch binders are fresh kind metavariables whose constraints
-  accumulate in ks.
+  accumulate in ks. A TSch's predicates are kinded as types `C a₁ ... aₙ : Type`
+  (a class's kind is that of its parameters, like a type constructor's).
 -/
 partial def ConstraintInfer.kindOf (ke : KindEnv) : MLType -> Except MLType.TypingError (KindEnv × Kind)
   | .TVar v =>
@@ -70,9 +74,7 @@ partial def ConstraintInfer.kindOf (ke : KindEnv) : MLType -> Except MLType.Typi
   | .TCon h =>
     match ke.tycon h with
     | some k => return (ke, k)
-    | none =>
-      let (ke, k) := KindEnv.freshKV ke
-      return (ke, k)
+    | none => throw (.NotInScope "Type" h)
   | t₁ ->' t₂ | t₁ ×'' t₂ => do
     let (ke, k₁) <- kindOf ke t₁
     let (ke, k₂) <- kindOf ke t₂
@@ -93,7 +95,10 @@ partial def ConstraintInfer.kindOf (ke : KindEnv) : MLType -> Except MLType.Typi
     let (ke, kx) := KindEnv.bindBinder ke x
     let (ke, k) <- kindOf ke body
     return (ke, .karr (Kind.apply ke.ks kx) $ Kind.apply ke.ks k)
-  | .TSch (.Forall vs _ps t) => do
+  | .TSch (.Forall vs ps t) => do
     let ke := vs.foldl (fun ke v => (KindEnv.bindBinder ke v).1) ke
+    let ke <- ps.foldlM (init := ke) fun ke {cls, args} => do
+      let (ke, k) <- kindOf ke (.mkApp (.TCon cls) args)
+      KindEnv.kindUnify ke k .type
     let (ke, k) <- kindOf ke t
     return (ke, Kind.apply ke.ks k)

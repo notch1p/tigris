@@ -1,0 +1,28 @@
+-- typeclass binders.
+-- There's no difference between
+-- [C₁ ..., C₂ ...] and [C₁] [C₂]. The former does not indicate uncurried-ness. Whether
+-- multiple dictionaries get applied as a whole or curried-ly depends on the actual usage.
+-- Similarly the positions of these binders do not entail the actual ones. Dictionaries
+-- also appear before user args.
+
+class Sh a where sh : a -> Int
+class Sz a where sz : a -> Int
+instance Sh Int where sh x = x
+instance Sh Bool where sh b = if b then 1 else 0
+instance Sz Int where sz x = x * 10
+type List a = Nil | Cons a (List a)
+
+let s1 [Sh a] (x : a) = sh x + 1                     -- partial
+let s2 [Sh a] (x : a) : Int = sh x                   -- complete
+let s3 (x : a) [Sh a] [Sz b] (y : b) = sh x + sz y   -- anywhere, adding up
+let s4 [Sh a, Sz a] (x : a) = sh x + sz x
+let (<+>) [Sh a] (x : a) (y : a) : Int = sh x + sh y -- an operator
+let s5 [Sh a] : a -> Int = fun x => sh x * 2         -- no parameters: the annotation is the type
+let rec len [Sh a] (l : List a) = match l with       -- recursive, partial
+  | Nil => 0
+  | Cons x t => sh x + len t
+let s6 [Sh a] (x : a) y = sh x + sz y                -- a hole's predicates are inferred
+
+let main =
+  s1 1 + s2 true + s3 2 3 + s4 4 + (5 <+> 6) + s5 true + len (Cons 7 (Cons 8 Nil)) + s6 true 9
+  -- 2 + 1 + 32 + 44 + 11 + 2 + 15 + 91

@@ -4,7 +4,6 @@ import Tigris.typing.exhaust
 import Tigris.typing.scc
 import Tigris.typing.kinds
 import Tigris.typing.freshen
-import Std.WP
 
 namespace ConstraintInfer open MLType Rewritable Pattern Expr
 
@@ -65,7 +64,23 @@ structure CState where
   ke  : KindEnv         := ∅
   /-- stack of skolems from checking. See underSkolems. -/
   chk : List Skolem     := []
+  /-- the toplevel declaration's primed type variables (freshen.lean) -/
+  pinned : List TV      := []
+  /-- Is this a toplevel let? If yes then we allow generalizing pinned. E.g.
+
+        let f = let g (x : 'a) = x in (g 1, g true) is rejected but
+        let f = let g (x : 'a) = x in g generalizes 'a since it appears in f.
+
+      also somewhat related to [vytiniotis2010] "Let Should Not Be Generalised."-/
+  topLet : Bool         := false
+  /-- a list of partial signatures waiting to be checked. The assoc list
+  contains their name and respective mv; the predicates are the signature's context at those mvs. -/
+  sigs : List (List (String × MLType) × List Pred) := []
 deriving Inhabited
+
+/-- see Env.pinned -/
+@[inline] def _root_.Env.pin (Γ : Env) (vs : List TV) : Env :=
+  if vs.isEmpty then Γ else {Γ with pinned := vs.map TVar ++ Γ.pinned}
 
 /-- wanted-pool solve result -/
 structure SolveResult where
@@ -128,6 +143,71 @@ def elimForallTE : TExpr -> MLType -> InferC σ (TExpr × MLType)
 @[inline] def addEq (t₁ t₂ : MLType) : InferC σ Unit := do
   modify fun st@{cst,..} => {st with cst := .eq t₁ t₂ :: cst}
 
+partial def hasWild : MLType -> Bool
+  | .TVar (.named s) => s == MLType.wildName
+  | .TVar _ | .TCon _ => false
+  | a ->' b | a ×'' b => hasWild a || hasWild b
+  | .TApp h as => hasWild h || as.any hasWild
+  | .TyLam _ b => hasWild b
+  | .TSch (.Forall _ ps t) => ps.any (·.args.any hasWild) || hasWild t
+
+/-- instantiate all holes (?_) -/
+partial def instWild : MLType -> InferC σ MLType
+  | t@(.TVar (.named s)) => if s == MLType.wildName then fresh else pure t
+  | t@(.TVar _) | t@(.TCon _) => pure t
+  | a ->' b => (· ->' ·) <$> instWild a <*> instWild b
+  | a ×'' b => (· ×'' ·) <$> instWild a <*> instWild b
+  | .TApp h as => .mkApp <$> instWild h <*> as.mapM instWild
+  | .TyLam x b => .TyLam x <$> instWild b
+  | .TSch (.Forall vs ps t) =>
+    (.TSch $ .Forall vs · ·) <$> ps.mapM (fun p => Pred.mk p.cls <$> p.args.mapM instWild)
+                             <*> instWild t
+
+def binderScheme : MLType -> InferC σ Scheme
+  | .TSch (.Forall vs ps t) => if ps.isEmpty then return .Forall vs [] t else throw .NoRankN
+  | t => return .Forall [] [] t
+
+/-- Checking partial sigs after the group the signatures belong is solved. The mvs the holes
+mentioning must have stayed rigid and not escaping. This is an additional check that verifies their
+rigidity without making them skolems. As of now there's no superclass so they must not introduce
+predicates not in the signature (whose context is `ctx` and solved like `wants`).
+-/
+def checkSigs (sigs : List (List (String × MLType) × List Pred)) (solved : MLType -> MLType)
+  (outer : Std.TreeSet TV) (wants : List Pred) : Except TypingError Unit := do
+  for (sig, ctx) in sigs do
+    let mut seen : Std.HashMap TV String := ∅
+    for (name, t) in sig do
+      match solved t with
+      | .TVar w@(.mv ..) =>
+        if outer.contains w then
+          throw $ .RigidSig s!"Rigid type variable\n  {name}\nof the annotation would be a type of the enclosing scope."
+        if let some other := seen[w]? then
+          throw $ .RigidSig s!"Rigid type variables\n  {other} and {name}\nof the annotation would be the same type."
+        seen := seen.insert w name
+      | t' =>
+        throw $ .RigidSig s!"Rigid type variable\n  {name}\nof the annotation would be\n  {t'}\n\
+                             (an annotation's plain type variables are rigid, a primed one is flexible)."
+    -- shown with the annotation's names
+    let names : Subst := seen.fold (fun s w name => s.insert w (.TVar (.named name))) ∅
+    for p in wants do
+      if let some w := fv p |>.toList.find? seen.contains then
+        unless ctx.contains p do
+          throw $ .RigidSig s!"Rigid type variable\n  {seen[w]!}\nof the annotation would need the context\n  {apply names p}\n\
+                               which the annotation does not give: add the binder `[{apply names p}]`."
+
+/-- check for well-formedness. Previously in the parser we simply didn't do that (for instances). -/
+def wfType (E : Env) (ke : KindEnv) (t : MLType) : Except TypingError KindEnv := do
+  if let .TSch (.Forall _ ps _) := t then
+    for {cls,..} in ps do
+      unless E.clsInfo.contains cls do throw (.NotInScope "Class" cls)
+  let (ke, k) <- kindOf ke t
+  KindEnv.kindUnify ke k .type
+
+def wfAnnot (E : Env) (t : MLType) : InferC σ Unit := do
+  let st <- get
+  let ke <- wfType E st.ke t
+  set {st with ke}
+
 /-- Runs the check kont k under fresh rigid skolems for the binders vs (every skolemization
 gets its own), given the binder |-> skolem subst and the skolem ids, in order.
 
@@ -178,6 +258,21 @@ private def bindTV (a : TV) (t : MLType) : Except TypingError Subst :=
       if a ∈ fv t then throw (.Duplicates a t)
       else pure {(a, t)}
 
+/-- the binders of two polytypes/type lambdas being unified (α-renamed to a shared list of binders)
+are still rigid. previously we forgot this check. Within the body we may not let
+unification solve those binders nor reference them in another variable's solution (as that escapes the scope).
+
+Or something like
+forall a, a -> a ~ forall b, b -> Int with a |-> Int could happen.
+-/
+private def rigidBinders (bs : List TV) (t₁ t₂ : MLType) (r : Except TypingError (Subst × KindEnv))
+  : Except TypingError (Subst × KindEnv) := do
+  let (s, ke) <- r
+  for (w, t) in s do
+    if bs.contains w || bs.any (fv t).contains
+    then throw $ .NoUnify t₁ t₂
+  return (s, ke)
+
 partial def unifyGo (ke : KindEnv) : MLType -> MLType -> Except TypingError (Subst × KindEnv)
   | t₁ ×'' t₂, u₁ ×'' u₂
   | t₁ ->' t₂, u₁ ->' u₂ => do
@@ -186,10 +281,10 @@ partial def unifyGo (ke : KindEnv) : MLType -> MLType -> Except TypingError (Sub
     return (s₂ ∪' s₁, ke)
   | TVar a, t | t, TVar a => (·, ke) <$> bindTV a t
   | TCon a, TCon b => if a == b then return (∅, ke) else throw (.NoUnify (TCon a) (TCon b))
-  | TyLam x₁ b₁, TyLam x₂ b₂ =>
+  | t₁@(TyLam x₁ b₁), t₂@(TyLam x₂ b₂) =>
     -- α-equiv.
     let renameSub : Subst := {(x₂, (TVar x₁))}
-    unifyGo ke b₁ (apply renameSub b₂)
+    rigidBinders [x₁] t₁ t₂ $ unifyGo ke b₁ $ apply renameSub b₂
   | t₁@(TApp h₁ as₁), t₂@(TApp h₂ as₂) => do
     -- Claude: Spine unification with peeling. Length-equalize from the right so the
     -- shorter spine is matched against a prefix of the longer one's head.
@@ -233,7 +328,7 @@ partial def unifyGo (ke : KindEnv) : MLType -> MLType -> Except TypingError (Sub
     let renameSub : Subst := List.foldl2 (·.insert · $ .TVar ·) ∅ tvs₂ tvs₁
     let ps₂ := apply renameSub ps₂
     if ps₁ != ps₂ then throw $ .NoUnify ts₁ ts₂
-    unifyGo ke t₁ (apply renameSub t₂)
+    rigidBinders tvs₁ ts₁ ts₂ $ unifyGo ke t₁ $ apply renameSub t₂
 
     /- We used to have U-Inst1 here (∀vs, ρ ~ t => ρ[vs |-> fresh] ~ t) for rank-n functions
        hiding behind a metavariable (apply g 1 id). In the middle of writing the formal description (at formal/)
@@ -259,7 +354,7 @@ partial def unifyGo (ke : KindEnv) : MLType -> MLType -> Except TypingError (Sub
        esp. compared to Quick Look (Serrano et al. ICFP'20)
     -/
 
-  | t, u => throw (.NoUnify t u)
+  | t, u => throw $ .NoUnify t u
 
 /--
 check and unifying for kind first then structural unifying MLType.
@@ -364,7 +459,7 @@ it is the same equation as (*) -- it is NOT. This is the provider's
 internal equation that failed (i.e. not caused by the calls within main, but at instdecl) -- and it
 had skolems -- all TVs, which, got passed the pattern fragments
 (meanwhile, Int is a concrete type which makes sure it got deferred), then
-in Miller style solves by binding ?m |-> Λ?sk. ?sk' -> ?sk' × ?sk which the guess is lucky.
+in Miller style solves by binding ?m |-> Λ?sk. ?sk' -> ?sk' × ?sk which is the MGU with only skolem args.
 Now we've removed such guessing, through tracing we found out that though (**) is deferred to be solved here,
 refineStep (Monad ?m) throws NoSynthesize since we are checking the instance being declared
 (thus not in instInfo yet) and ?m stays unresolved throughout the process then fails;
@@ -481,6 +576,67 @@ def matchCtorRes : MLType -> MLType -> Subst
     else ∅
   | _, _ => ∅
 
+partial def recordHead? (Γ : Env) : MLType -> Option String
+  | .TSch (.Forall _ _ t) | .TyLam _ t => recordHead? Γ t
+  | .TCon T | .TApp (.TCon T) _ => if Γ.tyDecl[T]?.any (·.record?) then some T else none
+  | _ => none
+
+/-- Resolves a structure based on the following order:
+1. Check the "fake" type-directed annotation directly on the literal. This is captured
+   by the parser whose TCon head is recorded in the raw syntax. In case that's missing,
+2. Check the expected/scrutinee type (actual type-directed).
+3. Otherwise fallbacks to pure syntactic fields matching.
+   Multiple matches is ambiguous and is an error.
+
+Returns the record's constructor and, for each declared field in order, its index in `fs`.
+Raw record literals must not appear after typechecking.
+
+Moved from parser to here.
+-/
+def resolveRecord (Γ : Env) (what : String) (tycon? : Option String) (ty? : Option MLType)
+  (fs : Array String) : Except TypingError (String × Array Nat) := do
+  let _ <- fs.foldlM (init := (∅ : Std.HashSet String)) fun seen f =>
+    if seen.contains f then throw $ .BadRecord s!"field {f} is given twice in a record {what}"
+    else pure (seen.insert f)
+  -- a record's constructor and its fields in declaration order
+  let declared (T : String) : Option (String × Array String) := do
+    let td <- Γ.tyDecl[T]?
+    guard td.record?
+    let (ctor, fields, _) <- td.ctors[0]?
+    return (ctor, fields.foldl (Array.push · ·.1) #[])
+  let T <- match tycon? with
+    | some T =>
+      match recordHead? Γ (MLType.expandT (Γ.synTy[·]?) (.TCon T)) with
+      | some T => pure T
+      | none =>
+        if KindEnv.ofEnv Γ |>.tycon T |>.isSome then throw $ .BadRecord s!"{T} is not a record type"
+        else throw $ .NotInScope "Type" T
+    | none =>
+      match ty?.bind (recordHead? Γ) with
+      | some T => pure T
+      | none =>
+        let cands := Γ.tyDecl.fold (init := #[]) fun acc T _ =>
+          match declared T with
+          | some (_, fields) =>
+            if fields.size == fs.size && fields.all fs.contains then acc.push T else acc
+          | none => acc
+        match h : cands.size with
+        | 1 => pure cands[0]
+        | 0 => throw $ .BadRecord s!"no record type has exactly the fields {fs.toList}"
+        | _ + 1 => throw $ .BadRecord s!"the fields {fs.toList} are those of several record types, \
+                                      {(cands.qsort (· < ·)).toList}; annotate the record {what}"
+  let some (ctor, fields) := declared T | throw $ .Impossible s!"record {T}"
+  for f in fs do
+    unless fields.contains f do throw $ .BadRecord s!"{f} is not a field of record {T}"
+  let idx <- fields.mapM fun f =>
+    match fs.findIdx? (· == f) with
+    | some i => pure i
+    | none => throw $ .BadRecord s!"missing field {f} of record {T}"
+  return (ctor, idx)
+
+@[inline] def recordApp (ctor : String) (idx : Array Nat) (fs : Array (Symbol × Expr)) : Expr :=
+  idx.foldl (fun e i => .App e fs[i]!.2) (.Var ctor)
+
 /-
 Patterns are checked against the scrutinee's type expt.
 Polytype expt is instantiated first (Inst1, at the top of a provided type),
@@ -491,14 +647,16 @@ expt not known yet goes to the pool as an equation. Even if it solves to a polyt
 the branch can't know that (no quicklook) i.e. (g : ?a at its uses).
 
 see C-Prod, GHC (matchExpectedTyConApp).
+
+Raw record patterns must not appear after typechecking.
 -/
-partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env × Array (String × MLType))
-  | PWild => return (Γ, #[])
-  | PVar x => return (extend Γ x (.Forall [] [] expt), #[(x, expt)])
-  | PConst (.PInt _) => addEq expt tInt $> (Γ, #[])
-  | PConst (.PBool _) => addEq expt tBool $> (Γ, #[])
-  | PConst (.PStr _) => addEq expt tString $> (Γ, #[])
-  | PConst (.PUnit) => addEq expt tUnit $> (Γ, #[])
+partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env × Pattern)
+  | PWild => return (Γ, PWild)
+  | p@(PVar x) => return (extend Γ x (.Forall [] [] expt), p)
+  | p@(PConst (.PInt _)) => addEq expt tInt $> (Γ, p)
+  | p@(PConst (.PBool _)) => addEq expt tBool $> (Γ, p)
+  | p@(PConst (.PStr _)) => addEq expt tString $> (Γ, p)
+  | p@(PConst (.PUnit)) => addEq expt tUnit $> (Γ, p)
   | PProd' p q => do
     let (a, b) <- elimForall expt >>= fun
       | a ×'' b => pure (a, b)
@@ -507,9 +665,12 @@ partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env 
         let b <- fresh
         addEq expt (a ×'' b)
         pure (a, b)
-    let (Γ₁, bs₁) <- inferPattern Γ a p
-    let (Γ₂, bs₂) <- inferPattern Γ₁ b q
-    return (Γ₂, bs₁ ++ bs₂)
+    let (Γ₁, p) <- inferPattern Γ a p
+    let (Γ₂, q) <- inferPattern Γ₁ b q
+    return (Γ₂, PProd' p q)
+  | PRecord tycon? fs ps => do
+    let (ctor, idx) <- resolveRecord Γ "pattern" tycon? (some expt) fs
+    inferPattern Γ expt (PCtor ctor (idx.map (ps[·]!)))
   | PCtor cname args => do
     match Γ.E[cname]? with
     | none => throw (.Undefined cname)
@@ -539,11 +700,12 @@ partial def inferPattern (Γ : Env) (expt : MLType) : Pattern -> InferC σ (Env 
       let known := matchCtorRes resTy expt
       let argTys := apply known argTys
       addEq expt (apply known resTy)
-      Array.foldlM2 (fun (Γ, bound) ty arg => do
-        let (Γ, bs) <- inferPattern Γ ty arg
-        return (Γ, bound ++ bs))
+      let (Γ, args) <- Array.foldlM2 (fun (Γ, args) ty arg => do
+          let (Γ, arg) <- inferPattern Γ ty arg
+          return (Γ, args.push arg))
         (Γ, #[])
         argTys args
+      return (Γ, PCtor cname args)
 
 mutual
 /--
@@ -601,6 +763,19 @@ partial def checkExpr (Γ : Env) (exp : MLType) (e : Expr)
         | t => pure (.Forall [] [] t)
       let (tBody, tB, pB) <- checkExpr (extend Γ x sch) b e
       return (.Fun x a tBody (a ->' tB), a ->' tB, pB)
+    | a ->' b, FunAnn x t e => do
+      /- AAbs2 without subsumption (we don't compare which is more general)
+         thus the annotation must be the expected domain.
+         (unification never instantiates) See also GHC extension
+
+         Γ, x : t |- e <== b
+         ----------------------- AAbs2'
+         Γ |- λx : t, e <== t -> b
+         [DeepSubsumption](https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/rank_polymorphism.html#extension-DeepSubsumption). -/
+      wfAnnot Γ t
+      addEq a t
+      let (tBody, tB, pB) <- checkExpr (extend Γ x (<- binderScheme t)) b e
+      return (.Fun x t tBody (t ->' tB), t ->' tB, pB)
     | a ×'' b, Prod' e₁ e₂ => do
       /- Since the intro rule for prod is purely syntactic, we simply check
          all components one-by-one is checked against its own type.
@@ -615,6 +790,9 @@ partial def checkExpr (Γ : Env) (exp : MLType) (e : Expr)
       let (tE₁, t₁, p₁) <- checkExpr Γ a e₁
       let (tE₂, t₂, p₂) <- checkExpr Γ b e₂
       return (.Prod' tE₁ tE₂ (t₁ ×'' t₂), t₁ ×'' t₂, p₁ ++ p₂)
+    | _, Record none fs => do
+      let (ctor, idx) <- resolveRecord Γ "literal" none (some exp) (fs.map Prod.fst)
+      checkExpr Γ exp (recordApp ctor idx fs)
     | _, _ => do
       let (te, t, p) <- inferExpr Γ e
       let (te, t) <- elimForallTE te t
@@ -641,6 +819,18 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
     let (tBody, tB, pB) <- inferExpr Γ body
     let fnTy := tv ->' tB
     return (.Fun x tv tBody fnTy, fnTy, pB)
+
+  | FunAnn x t body => do
+    -- an annotated binder (jones2007's AABS1): bound at its annotation, a polytype one too
+    /-
+      Γ, x : t |- b ==> tb
+      -------------------------------- AAbs1
+      Γ |- λx : t, body ==> t -> tb
+    -/
+    wfAnnot Γ t
+    let (tBody, tB, pB) <- inferExpr (extend Γ x (<- binderScheme t)) body
+    let fnTy := t ->' tB
+    return (.Fun x t tBody fnTy, fnTy, pB)
 
   | Fix (Fun f body) | Fixcomb (Fun f body) => do
     let tv <- fresh
@@ -713,6 +903,10 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
 
   | Match discr br => inferMatch Γ discr br
 
+  | Record tycon? fs => do
+    let (ctor, idx) <- resolveRecord Γ "literal" tycon? none (fs.map Prod.fst)
+    inferExpr Γ (recordApp ctor idx fs)
+
   | Ascribe e (.TSch $ .Forall vs ps t) => do
     /- an annotation (let-annotation parser wraps all polys in a top TSch):
        check mode -- the paper's annot/checkSigma, rank-1 or not.
@@ -740,17 +934,48 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
        it's not because of value restriction since we don't have that either,
        we just don't allow that isomorphism _HERE_ (nor in unification, which
        never instantiates).
+
+       Partial signatures (containing holes from MLType.wild) is checked differently.
+       Holes of a signature may reference skolems (e.g. let f (x : a) = x ==> a),
+       and in this case they can't be skolems and must stay mv.
+
+       Thus we check their rigidity with an additional checkSig after solving.
+        (reference by AI: matches what GHC does)
+
+       A variable of the context must occur in the type, otherwise nothing determines it
+       (generalize drops such a predicate as vacuous, so it was lost silently). Holes cannot
+       name a variable, so the syntactic check is exact for partial signatures too, until
+       scoped type variables (step 4) let the body's annotations mention it.
     -/
+    let tFV := fv t
+    if let some v := vs.find? fun v => !tFV.contains v && ps.any (Std.TreeSet.contains (a := v) ∘ fv) then
+      let names : Subst := vs.foldl (fun s v => s.insert v (.TVar (.named $ userName? v |>.getD $ toString v))) ∅
+      throw $ .Ambiguous s!"the type variable {apply names (TVar v)} of the context {apply names ps} \
+                            does not occur in the annotated type\n"
+    if hasWild t then
+      let t <- instWild t
+      wfAnnot Γ $ .TSch $ .Forall vs ps t
+      let inst : Subst <- vs.foldlM (·.insert · <$> fresh) ∅
+      let ctx := apply inst ps
+      modify fun st => {st with sigs := (vs.map fun v => ( userName? v |>.getD $ toString v
+                                                         , apply inst $ TVar v), ctx)
+                                     :: st.sigs}
+      let ty := apply inst t
+      let (te, _, p) <- checkExpr Γ ty e
+      for q in ctx do () <$ freshEvidence q
+      return (.Ascribe te ty, ty, p)
+    wfAnnot Γ $ .TSch $ .Forall vs ps t
     let inst : Subst <- vs.foldlM (fun s v => s.insert v <$> fresh) ∅
     let (te, _, p) <- underSkolems vs (fun v _ => apply inst (TVar v)) fun skSub _ =>
       checkExpr Γ (apply skSub t) e
     for q in ps do () <$ freshEvidence (apply inst q)
     let ty := apply inst t
-    -- an Ascribe of a TSch means Λ to the F stage; a TSch body already carries its own
+
     if ty matches .TSch .. then return (te, ty, p)
     else return (.Ascribe te ty, ty, p)
 
-  | Ascribe e ty =>
+  | Ascribe e ty => do
+    wfAnnot Γ ty
     if containsTSch ty then do -- the TSch branch above keeps its wanted-pool structure
       let (te, _, p) <- checkExpr Γ ty e
       return (.Ascribe te ty, ty, p)
@@ -777,9 +1002,14 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
   : InferC σ (Env × Array (String × Scheme × TExpr)) := do
   let startCs <- get <&> (·.cst.length)
   let startChk <- get <&> (·.chk.length)
+  let startSig <- get <&> (·.sigs.length)
+  /- primed tvs aren't generalized by inner lets.
+     The group does if that is what those tvs belong to. -/
+  let {topLet, pinned, ..} <- get
+  modify ({· with topLet := false})
   let (recs, nonrecs) := binds.partition $ isRecRhs ∘ Prod.snd
   let (Γrec, recTyVars) <-
-    recs.foldlM (init := (Γ, show Std.HashMap String MLType from ∅))
+    recs.foldlM (init := (if topLet then Γ.pin pinned else Γ, show Std.HashMap String MLType from ∅))
       fun (Γrec, recTyVars) (n, _) => do
         let tv <- fresh
         return (extend Γrec n (.Forall [] [] tv), recTyVars.insert n tv)
@@ -799,6 +1029,7 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
       let (te, tr, ps) <- inferExpr Γrec rhs
       let evEnd <- get <&> (·.nextEv)
       return tyNon.push (n, te, tr, ps, evStart, evEnd)
+  modify ({· with topLet}) -- the declaration's other groups (inferLet)
 
   let csAll <- get <&> (·.cst)
   let localCs := csAll.take (csAll.length - startCs)
@@ -890,9 +1121,17 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
     if let some (v, t) := skolemLeak localChk sub solved then
       throw $ .SkolemEscape s!"the type variable {v}" t
 
+    -- checking partial sigs after solving
+    let {sigs, ..} <- get
+    checkSigs (solved := solved)
+      (sigs.take (sigs.length - startSig) |>.map fun (vs, ctx) => (vs, ctx.map finalP))
+      (fv $ apply undo $ apply sub Γ)
+      (wants.map (finalP ·.2))
+
     -- consume the group's constraints (they are re-solved nowhere else) and hand back
     -- the relevant information to enclosing scope.
-    modify fun st => {st with ke, next, cst := st.cst.drop (st.cst.length - startCs)}
+    modify fun st => {st with ke, next, cst := st.cst.drop (st.cst.length - startCs)
+                              sigs := st.sigs.drop (st.sigs.length - startSig)}
 
     for v in outer do
       let t := solved $ TVar v
@@ -918,12 +1157,14 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
 
 partial def inferLet (Γ : Env) (binds : Array (String × Expr)) (body : Expr)
   : InferC σ (TExpr × MLType × List Pred) := do
-  -- process strongly-connected components in dependency order; flat, topo-ordered
+  -- depOrder respects primed tvs sharing
+  let {topLet, pinned, ..} <- get
   let (Γ, bindsTyped) <-
-    depOrder binds |>.foldlM (init := (Γ, #[])) fun (Γ, acc) grp => do
+    depOrder binds (if topLet then pinned else []) |>.foldlM (init := (Γ, #[])) fun (Γ, acc) grp => do
       let (Γ, bt) <- inferGroup Γ grp
       return (Γ, acc ++ bt)
-  let (tBody, tB, pB) <- inferExpr Γ body
+  modify ({· with topLet := false}) -- the body is inside the declaration
+  let (tBody, tB, pB) <- inferExpr (if topLet then Γ.pin pinned else Γ) body
   return (.Let bindsTyped tBody tB, tB, pB)
 partial def inferMatch (Γ : Env) (discr : Array Expr) (br : Array (Array Pattern × Expr))
   : InferC σ (TExpr × MLType × List Pred) := do
@@ -940,9 +1181,12 @@ partial def inferMatch (Γ : Env) (discr : Array Expr) (br : Array (Array Patter
       let pss := ps.size
       if pss != ds then
         throw $ .InvalidPat s!"expected {ds} patterns instead got {pss}"
-      let Γ <-
-        pss.foldM (init := Γ)
-          fun i _ Γ => Prod.fst <$> inferPattern Γ discrTys[i]! ps[i]
+
+      let (Γ, ps) <-
+        pss.foldM (init := (Γ, #[]))
+          fun i _ (Γ, ps') => do
+            let (Γ, p) <- inferPattern Γ discrTys[i]! ps[i]
+            return (Γ, ps'.push p)
       let (tRhs, tR, pR) <- inferExpr Γ rhs
       addEq tR tv
       return (typedBrs.push (ps, tRhs), predsAll ++ pR)
@@ -972,12 +1216,14 @@ partial def expandExpr (E : Env) : Expr -> Expr
   | .Match aginst discr =>
     .Match (aginst.map (expandExpr E)) (discr.map fun (ps, e) => (ps, expandExpr E e))
   | .Ascribe e ty => .Ascribe (expandExpr E e) (MLType.expandT (fun S => E.synTy[S]?) ty)
+  | .Record t fs => .Record t (fs.map fun (f, e) => (f, expandExpr E e))
+  | .FunAnn a t e => .FunAnn a (MLType.expandT (fun S => E.synTy[S]?) t) (expandExpr E e)
 
-
-def runInferConstraintT (e : Expr) (Γ : Env) : Except TypingError (TExpr × Scheme × Logger × Nat) :=
+def runInferConstraintT (e : Expr) (Γ : Env) (primed : List TV := []) (topLet := false)
+  : Except TypingError (TExpr × Scheme × Logger × Nat) :=
   match runInfer1 with
   | .error err => .error err
-  | .ok ((te, ty, preds), {log,cst,ke,next,chk,..}) =>
+  | .ok ((te, ty, preds), {log,cst,ke,next,chk,sigs,..}) =>
     match solveAll Γ ke next cst with
     | .error err => .error err
     | .ok {sub, next, wants, ..} =>
@@ -989,6 +1235,10 @@ def runInferConstraintT (e : Expr) (Γ : Env) : Except TypingError (TExpr × Sch
       else
         if let some (v, t) := skolemLeak chk sub $ apply sub
         then .error $ .SkolemEscape s!"the type variable {v}" t
+        else if let .error e :=
+          checkSigs (sigs.map fun (vs, ctx) => (vs, apply sub ctx))
+                    (apply sub) (fv Γ) (wants.map $ apply sub ∘ Prod.snd)
+        then .error e
         else
           let te := apply sub $ apply sub te |>.mapTypes (apply repl) (apply repl)
           let ps := List.seq2map (apply sub ∘ apply repl ∘ apply sub) preds $ wants.map Prod.snd
@@ -997,11 +1247,11 @@ def runInferConstraintT (e : Expr) (Γ : Env) : Except TypingError (TExpr × Sch
 where runInfer1 :=
   runEST fun σ =>
     (show InferC σ $ TExpr × MLType × List Pred from do
-      -- freshen parser binders to session mvs before inference
       let st <- get
-      let (e', (n', _)) := runST fun _ => freshenE (expandExpr Γ e) |>.run (st.next, ∅)
-      set {st with next := n'}
-      inferExpr Γ e')
+      let (e', fs) <- freshenE (σ := σ) (expandExpr Γ e) |>.run {next := st.next}
+      let pinned := primed ++ fs.primed.values
+      set {st with next := fs.next, pinned, topLet}
+      inferExpr (if topLet then Γ else Γ.pin pinned) e')
     |>.run {ke := KindEnv.ofEnv Γ, next := Γ.nextTV}
 
 namespace Helper
@@ -1019,11 +1269,15 @@ private def orderInstanceMethods
   (ci : ClassInfo)
   (methods : Array (String × Expr))
   : Except TypingError (Array $ MethodInfo × Expr) := do
-  let mp : Std.HashMap String Expr := methods.foldl (fun m (n, e) => m.insert n e) ∅
+  let mp : Std.HashMap String Expr <- methods.foldlM (init := ∅) fun m (n, e) =>
+    if m.contains n then throw $ .BadInstance s!"method {n} is defined twice"
+    else if !ci.methods.any (·.mname == n) then
+      throw $ .BadInstance s!"{n} is not a method of class {ci.cname}"
+    else pure (m.insert n e)
   ci.methods.foldlM (init := #[]) fun a m =>
     if let some e := mp[m.mname]? then
       return a.push (m, e)
-    else throw $ .Undefined s!"missing method {m.mname} for instance of {ci.cname}\n"
+    else throw $ .BadInstance s!"missing method {m.mname} of class {ci.cname}"
 
 private def paramSubst (ci : ClassInfo) (headArgs : List MLType) : Subst :=
   let binders := ci.params.foldr (List.cons ∘ Prod.fst) []
@@ -1042,7 +1296,7 @@ end Helper
 open Helper
 in @[inline] private def methodSchemes (ci : ClassInfo) : Array (String × Scheme) :=
   ci.methods.map fun m => (m.mname, methodScheme ci.cname ci.params m.mty)
-in private def inferInstanceDecl (E : Env) (ci : ClassInfo) (existingCount : Nat)
+in private def inferInstanceDecl (E : Env) (ci : ClassInfo) (existingCount : Nat) (primed : List TV)
   : InstanceDecl -> Except TypingError (String × Scheme × TExpr × Logger × InstanceInfo × Nat)
   | {args, methods, ctxPreds,..} => do
     let iname := s!"i_{ci.cname}_{existingCount}"
@@ -1051,7 +1305,7 @@ in private def inferInstanceDecl (E : Env) (ci : ClassInfo) (existingCount : Nat
     let rigidSub : Subst := rigidize rigidTVs
     let argsSk := apply rigidSub args
     let rawBody := buildInstProvider ci ordered argsSk
-    let (typedBody, inferredSch, l, n') <- runInferConstraintT rawBody E
+    let (typedBody, inferredSch, l, n') <- runInferConstraintT rawBody E primed
     let (.Forall _ _ infRes) := inferredSch
     let wantHeadSk := MLType.mkApp (TCon ci.cname) argsSk
     let ke := KindEnv.ofEnv E
@@ -1090,96 +1344,98 @@ private def inferParamKinds (E : Env) (param : Array (TV × Kind)) (tys : List M
   let ke <- tys.foldlM (init := ke) fun ke t => kindOf ke t <&> Prod.fst
   return param.map fun (n, k) => (n, Kind.defaultKV (Kind.apply ke.ks k))
 
+/-- Infer a group of typedecls. For mutual groups we first register the heads,
+then infer the parameter kinds. Undefined types are rejected by kind inference whereas
+unbound tvs are by the renamer. -/
+private def inferTyGroup (E : Env) (tds : Array TyDecl) : Except TypingError (Array TyDecl × Env) := do
+  let ke := KindEnv.ofEnv E
+  let _ <- tds.foldlM (init := (∅ : Std.HashSet String)) fun seen {tycon,..} =>
+    if (ke.tycon tycon).isSome || seen.contains tycon then throw $ .Redefined tycon
+    else pure (seen.insert tycon)
+  if let #[ty@{tycon, param, rhs := some rhs, ..}] := tds then -- synonym
+    if occursCon tycon rhs then throw (.RecursiveAbbrev tycon)
+    -- infer un-annotated param kinds from the RHS (kvar defaults, zonked)
+    let param <- inferParamKinds E param [rhs]
+    let ty := {ty with param}
+    let tvs := param.foldr (List.cons ∘ Prod.fst) []
+    -- register the declared kind
+    return (#[ty], {E with tyDecl := E.tyDecl.insert tycon ty, synTy := E.synTy.insert tycon (tvs, rhs)})
+  if tds.any (Option.isSome ∘ TyDecl.rhs) then throw $ .Impossible "type abbreviation in a declaration group\n"
+
+  let syn := (E.synTy[·]?)
+  let register (tds : Array TyDecl) (E : Env) : Env :=
+    tds.foldl (fun E ty => {E with tyDecl := E.tyDecl.insert ty.tycon ty}) E
+  let tds := tds.map fun ty => {ty with ctors := ty.ctors.map fun (cname, fields, ar) =>
+                (cname, fields.map fun (f, t) => (f, MLType.expandT syn t), ar)}
+
+
+  let params <- inferParamKinds (register tds E) (tds.flatMap (·.param)) $
+    tds.toList.flatMap fun ty =>
+      ty.ctors.toList.flatMap fun (_, fields, _) =>
+        fields.map Prod.snd
+  let (tds, _) := tds.foldl (init := (#[], 0)) fun (acc, i) ty =>
+    (acc.push {ty with param := params.extract i (i + ty.param.size)}, i + ty.param.size)
+
+  let E := register tds E
+  for {tycon, param, ctors, ..} in tds do
+    for (_, fields, _) in ctors do
+      for (_, t) in fields do if badTSch t then throw .NoRankN
+      let s := ctorScheme tycon (param.foldr (List.cons ∘ Prod.fst) []) fields
+      () <$ kindOf (KindEnv.ofEnv E) s.body
+
+  let E := tds.foldl (init := E) fun E {tycon, param, ctors, cls?, ..} =>
+    let tvs := param.foldr (List.cons ∘ Prod.fst) []
+    let E := ctors.foldl (init := E) fun E (cname, fields, _) =>
+      {E with E := E.E.insert cname (ctorScheme tycon tvs fields)}
+    if h : cls? ∧ ctors.size ≠ 0 then
+      let (cname, fields, _) := ctors[0]
+      let (methods, _) := fields.foldl (init := ((#[] : Array MethodInfo), 0)) fun (a, i) (mname, mty) =>
+        (a.push ⟨mname, mty, i⟩, i + 1)
+      let cls := ⟨tycon, cname, param, methods⟩
+      { E with E := methodSchemes cls |>.foldl (fun E (n, sch) => E.insert n sch) E.E
+               clsInfo := E.clsInfo.insert tycon cls }
+    else E
+  return (tds, E)
+
 def inferToplevelC
   (b : Array TopDecl) (E : Env)
   : Except TypingError (Array TopDeclT × Env × Logger) :=
   b.foldlM (init := (#[], E, "")) fun (acc, E, L) b => do
     let syn := (E.synTy[·]?)
-    -- freshen parser binders to session mvs (per-decl name map, session-wide
-    -- counter stream)
-    let (b, n') :=
-      match runST fun _ => freshenTopDecl b |>.run (E.nextTV, ∅) with
-      | (b, (n', _)) => (b, n')
-    let E := {E with nextTV := n'}
+    -- bump tv counters
+    let (b, fs) <- runEST fun _ => freshenTopDecl b |>.run {next := E.nextTV}
+    let E := {E with nextTV := fs.next}
+
+    let primed := fs.primed.values
     match b with
     | .extBind s n sch =>
-      let sch@(.Forall qs _ body) := MLType.expandS syn sch
-      () <$ kindOf (KindEnv.ofEnv E) body
+      let sch@(.Forall qs _ _) := MLType.expandS syn sch
+      () <$ wfType E (KindEnv.ofEnv E) (.TSch sch)
       pure (acc.push (.idBind #[(s, sch, .Var n (qs.map TVar) sch.body)]), {E with E := E.E.insert s sch}, L)
     | .idBind group =>
       let exprLet := Expr.Let group .CUnit
-      let (.Let bs _ _, _, l, n') <- runInferConstraintT exprLet E | throw (.Impossible "unexpected shape after let inference\n")
+      let (.Let bs _ _, _, l, n') <- runInferConstraintT exprLet E primed (topLet := true)
+        | throw $ .Impossible "unexpected shape after let inference\n"
       let (E, bs) := bs.foldl
         (fun (E, bs) (n, sc, te) =>
           ( {E with E := E.E.insert n sc}
           , bs.push (n, sc, te)))
         ({E with nextTV := n'}, #[])
       return (acc.push (.idBind bs), E, L ++ l)
-    | .tyBind ty@{ctors, tycon, param, cls?, rhs} =>
-      match rhs with
-      | some rhs => -- synonym
-        let tvs := param.foldr (List.cons ∘ Prod.fst) []
-        -- infer un-annotated param kinds from the RHS (kvar defaults, zonked)
-        let param <- inferParamKinds E param [rhs]
-        let ty := {ty with param}
-        -- register the declared kind
-        let E := {E with tyDecl := E.tyDecl.insert tycon ty, synTy := E.synTy.insert tycon (tvs, rhs)}
-        return (acc.push (.tyBind ty), E, L)
-      | none =>
-        let ty := {ty with ctors := ctors.map fun (cname, fields, ar) =>
-                    (cname, fields.map fun (f, t) => (f, MLType.expandT syn t), ar)}
-        -- infer un-annotated param kinds from the field types; the own tycon
-        -- is pre-registered with the provisional (kvar) kinds so recursive
-        -- fields like `T f` are checked against the declaration itself
-        let E' := {E with tyDecl := E.tyDecl.insert tycon ty}
-        let param <- inferParamKinds E' param (ty.ctors.toList.flatMap fun (_, fields, _) => fields.map Prod.snd)
-        let ty := {ty with param}
-        let E' := {E with tyDecl := E.tyDecl.insert tycon ty}
-        for (cname, fields, _) in ty.ctors do
-          for (_, t) in fields do if badTSch t then throw .NoRankN
-          let s := ctorScheme tycon (param.foldr (List.cons ∘ Prod.fst) []) fields
-          () <$ kindOf (KindEnv.ofEnv E') s.body
-        let (acc, E) :=
-          ctors.foldl (init := (acc, E)) fun (acc, {E, tyDecl, clsInfo, instInfo, synTy, nextTV, ..}) (cname, fields, _) =>
-            let s := ctorScheme tycon (param.foldr (List.cons ∘ Prod.fst) []) fields
-            if h : cls? ∧ ctors.size ≠ 0 then
-              let methods : Array MethodInfo := Prod.fst $ ctors[0].snd.fst.foldl (init := (#[], 0))
-                  fun (a, i) (mname, mty) =>
-                    (a.push ⟨mname, mty, i⟩, i + 1)
-              let cls := ⟨tycon, cname, param, methods⟩
-              let E := methodSchemes cls |>.foldl (fun E (n, sch) => E.insert n sch) E
-              ( acc
-              , ⟨E.insert cname s, tyDecl.insert tycon ty, clsInfo.insert tycon cls, instInfo, synTy, nextTV⟩)
-            else (acc, ⟨E.insert cname s, tyDecl.insert tycon ty, clsInfo, instInfo, synTy, nextTV⟩)
-        return (acc.push (.tyBind ty), E, L)
-    | .patBind (pat, expr) => do
-      let (e, sch@(.Forall _ ps te), l₁, n') <- runInferConstraintT expr E
-      () <$ validateNoRankN sch
-      let l :=
-        if !ps.isEmpty then
-          Logging.warn
-            s!"pattern binding does not support addition of constraints (it is dropped.)\n"
-        else ""
-      let ((E, b), {log := l₂, cst, ke, next,..}) <- runEST fun _ => inferPattern E te pat |>.run {ke := KindEnv.ofEnv E, next := n'}
-      let {sub := subst, next, ..} <- solveAll E ke next cst
-      let E := {apply subst E with nextTV := next}
-      let E := apply subst E
-      let (ex, _, _) := Exhaustive.exhaustWitness E #[te] #[(#[pat], Expr.CUnit)]
-      let l₃ :=
-        if let some ex := ex then
-          Logging.warn
-            s!"Partial pattern matching, \
-               possible cases such as {ex.map Pattern.toStr} are ignored\n"
-        else ""
-      return (acc.push $ .patBind (pat, sch, e), E, L ++ l₁ ++ l ++ l₂ ++ l₃)
+    | .tyBind tds =>
+      let (tds, E) <- inferTyGroup E tds
+      return (tds.foldl (fun acc ty => acc.push (.tyBind ty)) acc, E, L)
     | .instBind inst => do
       let inst := {inst with ctxPreds := inst.ctxPreds.map (MLType.expandP syn)
                              args     := inst.args.map (MLType.expandT syn)}
       for a in inst.args do if badTSch a then throw .NoRankN
-      let (some ci) := E.clsInfo[inst.cname]?
-        | throw (.Undefined inst.cname)
+      let some ci := E.clsInfo[inst.cname]?
+        | throw $ .NotInScope "Class" inst.cname
+
+      () <$ wfType E (KindEnv.ofEnv E)
+        (.TSch $ .Forall inst.vars inst.ctxPreds $ .mkApp (TCon inst.cname) inst.args)
       let existing := E.instInfo.getD ci.cname #[]
-      let (iname, sch, te, l, info, n') <- inferInstanceDecl E ci existing.size inst
+      let (iname, sch, te, l, info, n') <- inferInstanceDecl E ci existing.size primed inst
       let instInfo := E.instInfo.alter ci.cname $ some ∘
         fun
         | some arr => arr.push info

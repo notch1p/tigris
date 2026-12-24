@@ -1,0 +1,4 @@
+-- Like ocaml we do not allow pattern binding with params. Nonsensical.
+let (a, b) x = (x, x)
+
+let main = 1

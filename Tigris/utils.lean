@@ -175,13 +175,7 @@ open Associativity in def opTablePrim : List (Symbol × BinaryEntry) :=
   , (DIV , ⟨DIV, 70 , leftAssoc  , link "div"⟩)]
 
 def opTable : BinaryTable := .ofList opTablePrim
-def tyTable : TyNames :=
-  .ofList [ ("Int"   , true)
-          , ("String", true)
-          , ("Bool"  , true)
-          , ("Unit"  , true)
-          , ("Empty" , true)]
-def initState : PEnv := {ops := opTable, tys := tyTable, undTy := []}
+def initState : PEnv := {ops := opTable}
 
 namespace Parser.Error
 def Simple.flatten
@@ -287,17 +281,17 @@ def Array.foldr1 [Inhabited α] (f : α -> α -> α) (arr : Array α) : α :=
   arr.foldr mf none |>.get!
 
 def isNotOpInit
-  | '_' | ',' | '(' | ')' | ' '
+  | '_' | ',' | '(' | ')' | ' ' | '·'
   | '{' | '}' | '[' | ']' => false
   | c => not $ c.isDigit || c >= '\t' && c <= '\r'
 
 def isNotOpInit'
-  | '_' | ',' | '(' | ')' | ' ' | '='
+  | '_' | ',' | '(' | ')' | ' ' | '=' | '·'
   | '{' | '}' | '[' | ']' => false
   | c => not $ c.isDigit || c >= '\t' && c <= '\r'
 
 def isNotOpCand
-  | '_' | ',' | '(' | ')' | ' '
+  | '_' | ',' | '(' | ')' | ' ' | '·'
   | '{' | '}' | '[' | ']' => false
   | c => not $ c >= '\t' && c <= '\r'
 
@@ -354,6 +348,43 @@ def takePostfixOp? (minPrec : Nat) : TParser σ $ Option UnaryEntry := pure none
       else throwUnexpectedWithMessage none "reserved"
     else string sym $> some entry
 
+/-! Operator names `(op)`. may appear in binding/method decl/record literal/ctor def/exp/pat -/
+
+@[inline] def startsLikeId (s : String) : Bool :=
+  let c := s.front; c.isAlpha || c == '_' || c == '·' || c.isGreek || c.isSubscript
+
+/-- `(op)`: an operator token in parentheses (not an identifier: `(x)` is no operator) -/
+def opToken : TParser σ Symbol := parenthesized do
+  let op <- spaces *> potentialOp <* spaces
+  if startsLikeId op then throwUnexpected
+  return op
+
+def fieldName : TParser σ Symbol := opToken <|> ID
+
+def updateIfKnownD (sym : Symbol) (impl : Expr)
+  : TParser σ Unit :=
+  modify fun (s@{ops, ..}, l) =>
+    if let some {prec, assoc, ..} := ops.find? sym
+    then ({s with ops := ops.insert sym ⟨sym, prec, assoc, η₂ impl⟩}, l)
+    else
+      let l := l ++ Logging.warn "No prior infix declaration found, using prec 50, leftAssoc.\n"
+      ({s with ops := ops.insert sym ⟨sym, 50, Associativity.leftAssoc, η₂ impl⟩}, l)
+
+def markCtorOp (op : Symbol) : TParser σ Unit := do
+  updateIfKnownD op (Var op)
+  modify fun (s@{ctorOps, ..}, l) => ({s with ctorOps := ctorOps.insert op}, l)
+
+def ctorOp? (op : Symbol) : TParser σ (Option Symbol) := do
+  let ({ops, ctorOps, ..}, _) <- get
+  if ctorOps.contains op then return some op
+  match ops.find? op with
+  | some {impl, ..} =>
+    match η₂' (impl (Var "·") (Var "·")) with
+    | Var c => if c.isUpperInit then return some c
+               else return none
+    | _ => return none
+  | none => return none
+
 def hole i := s!"?x{Nat.toSubscriptString i}"
 
 --instance prodSizeOf [SizeOf α] [SizeOf β] : SizeOf $ α × β where
@@ -376,6 +407,7 @@ def transformPrim (e : Expr) : ST σ (Expr × Nat) := do
       App <$> go f <*> go a
     | Prod' l r => Prod' <$> go l <*> go r
     | Fun x e => Fun x <$> go e
+    | FunAnn x t e => FunAnn x t <$> go e
     | Fix e => Fix <$> go e
     | Fixcomb e => Fixcomb <$> go e
     | Cond c t e => Cond <$> go c <*> go t <*> go e
@@ -386,6 +418,13 @@ def transformPrim (e : Expr) : ST σ (Expr × Nat) := do
           have := h' ▸ prod_sizeOf_lt_snd ps pexpr;
           have := Array.sizeOf_lt_of_mem (h' ▸ mem);
           go pexpr)
+    | Record t fs =>
+      Record t <$> fs.attach.mapM fun ⟨fe, mem⟩ =>
+        match h' : fe with
+        | (f, fexpr) => (f, ·) <$> (
+          have := h' ▸ prod_sizeOf_lt_snd f fexpr;
+          have := Array.sizeOf_lt_of_mem (h' ▸ mem);
+          go fexpr)
     | e => return e
   (· , ·) <$> (go e) <*> cnt.get
 @[inline] def transShorthand (e : Expr) : Expr :=

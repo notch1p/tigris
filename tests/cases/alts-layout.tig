@@ -1,0 +1,22 @@
+-- block layout of match. the branches need only 
+-- be indented past the line of match, not past or to match itself
+type List a = Nil | Cons a (List a)
+type Tag = A | B | C | D
+class Sz a where
+  sz : a -> Int
+instance Sz Int where sz x = 1
+
+instance Sz (List a) where
+  sz l = match l with
+    | Nil => 0
+    | Cons _ _ => 1
+
+let f x y =
+  match x with
+  | A => match y with
+    | B => 1
+    | _ => 2
+  | D => 3
+  | _ => 4
+
+let main = sz (Cons 1 Nil) + f A B * 10 + f A C * 100 + f D A * 1000 + f C C * 10000

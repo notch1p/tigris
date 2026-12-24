@@ -46,15 +46,6 @@ def mkStmtsExpr (stmts : Array Expr) :=
   | n@(_ + 2) => stmts[:n - 1].foldr (fun s acc => Let #[("_", s)] acc) stmts.back
 
 open TConst in
-@[inline] def funBinder : TParser σ Pattern := withExpected "binder" $ spaces *> first'
-  #[ patRecordTyped
-   , patRecord
-   , PConst <$> PInt <$> intLit
-   , PConst <$> PStr <$> strLit
-   , parenthesized patProd
-   , parenthesized parsePattern]
-  -- simpErrorCombine
-in
 @[inline] def funBinderID : TParser σ Pattern := withExpected "binder" $ spaces *> first'
   #[ patRecordTyped
    , patRecord
@@ -74,40 +65,186 @@ in
    , parsePattern]
   -- simpErrorCombine
 
-def reorderRecord (ctor : Symbol) (fs : Array $ String × Expr)
-  : TParser σ Expr := do
-  let ({recordFields,..}, _) <- get
-  let some order := recordFields.get? ctor | error s!"unknown record {ctor}\n"; throwUnexpected
-  let mut mp : Std.HashMap String Expr := ∅
-  for (f, e) in fs do
-    if f ∈ mp then
-      error s!"duplicate fields '{f}' for record {ctor} literal\n"
-      throwUnexpected
-    mp := mp.insert f e
-  if order.any (not ∘ mp.contains) || mp.size != order.size then
-    error s!"record literal does not match field set of {ctor}\n"
-    throwUnexpected
-  return order.foldl (App · $ mp.get! ·) (.Var ctor)
+/-!
+We have now unified all types of bindings. Applies to let and where block.
 
-def resolveBareRecord (fs : Array $ String × Expr) : TParser σ Expr := do
-  let ({recordFields,..}, _) <- get
-  let fids := fs.map Prod.fst
-  let set : Std.HashSet String := fids.foldl .insert ∅
-  letI cand := Std.HashMap.toList <| recordFields.filter fun _ order =>
-    order.size == fids.size && order.all set.contains
-  match cand with
-  | [(ty, _)] => reorderRecord ty fs
-  | [] => error "no record type matches the given field set\n" *> throwUnexpected
-  | (ty, _) :: _ => warn
-    s!"ambiguous record literal (using default '{ty}'), consider adding type ascription;\n\
-       as we currently do not have type-directed parsing.\n\
-       candidates are {cand}\n" *> reorderRecord ty fs
+- `(op) p₁ .. pₙ`  defines the operator `op` (parentheses cannot be operator characters);
+- `p₁ op p₂`       defines the infix operator `op` (`x :: xs` is pattern since (::) is ctor);
+- `f p₁ .. pₙ`     defines a function, or a variable if n = 0;
+- `p`              pattern binding. no parameters and not recursive (OCaml), and
+
+followed by an optional type annotation of the RHS (note that this differs from previous semantics)
+or alts (`| p => e ..`, not for a pattern binding). Parameters may be annotated as well, and the
+prefix forms take `[C a, ..]` binders among their parameters for the binding's context (`params`). -/
+
+def annParam : TParser σ (Pattern × Option MLType) := parenthesized do
+  let p <- parsePattern; COLON
+  let t <- PType.tyForall
+  return (p, some t)
+
+/-- an atomic parameter, or an annotated one -/
+def param : TParser σ (Pattern × Option MLType) := annParam <|> ((·, none) <$> funBinderID)
+
+/-- p₁ and p₂ in p₁ op p₂ / (op) p₁ p₂ -/
+def operand : TParser σ (Pattern × Option MLType) := annParam <|> ((·, none) <$> funBinder')
+
+/-- typeclass resolution binders. Lean-like. There's no difference between
+  [C₁ ..., C₂ ...] and [C₁] [C₂]. The former does not indicate uncurried-ness. Whether
+  multiple dictionaries get applied as a whole or curried-ly depends on the actual usage.
+  Similarly the positions of these binders do not entail the actual ones. Dictionaries
+  also appear before user args. (Unlike Lean if you check its IR)
+-/
+def params : TParser σ (List Pred × Array (Pattern × Option MLType)) := do
+  let items <- takeMany $ (Sum.inl <$> PType.tyPreds) <|> (Sum.inr <$> param)
+  let (ctx, ps) := items.foldl (init := ((#[] : Array Pred), (#[] : Array (Pattern × Option MLType))))
+    fun (cs, ps) item => match item with
+      | .inl c => (cs ++ c, ps)
+      | .inr p => (cs, ps.push p)
+  return (ctx.toList, ps)
+
+/-- op in p₁ op p₂ -/
+def defOp? : TParser σ (Option Symbol) := do
+  let pos <- getPosition
+  match <- option? (spaces *> potentialOp) with
+  | some op =>
+    if op ∈ ["=", ":=", ":", "|"] || startsLikeId op
+    then setPosition pos
+         return none
+
+    if reservedOp.find? op |>.isSome
+    then error s!"operator {op} may not be redefined\n" *> throwUnexpected
+
+    return some op
+  | none => setPosition pos *> return none
+
+inductive Lhs where
+  /-- id [C a] p₁ ... pₙ = ... -/
+  | fn (name : Symbol) (ctx : List Pred) (params : Array (Pattern × Option MLType))
+  /-- p = ... -/
+  | pat (p : Pattern)
+
+/-- Lhs parser. the flag controls whether we are also defining a new operator, or just
+merely parsing an existing one. -/
+def bindingLhs (defines : Bool) : TParser σ (Lhs × Option MLType) := do
+  -- `(op) p₁ ..` defines op, unless op is a constructor: then it is a pattern (`(::) x xs = e`)
+  let pos <- getPosition
+  if let some op <- option? opToken then
+    if let .none <- ctorOp? op then
+      if reservedOp.find? op |>.isSome
+      then error s!"operator {op} may not be redefined\n" *> throwUnexpected
+      if defines then updateIfKnownD op (Var op)
+      let (ctx, ps) <- params
+      return (.fn op ctx ps, none)
+    setPosition pos
+  let (p, t?) <- operand
+  let (ctx, ps) <- if p matches .PVar _ && t?.isNone
+                   then params else pure ([], #[])
+
+  if ctx.isEmpty && ps.isEmpty then
+    let afterOperand <- getPosition
+    if let some op <- defOp? then
+      try
+        let rhs <- operand
+        if defines then updateIfKnownD op (Var op)
+        return (.fn op [] #[(p, t?), rhs], none)
+      catch e => if op.startsWith "=" -- heuristics for non-spaced eq-then-rhs. e.g. =1 in let x=1
+                 then setPosition afterOperand
+                 else throw e
+
+  match p with
+  | .PVar f => return (.fn f ctx ps, t?)
+  | p => return (.pat p, t?)
+
+/-- Build the scheme out of the result type and all that of componenet. Those aren't
+annotated become holes (denoted by MLType.wild).
+
+See also freshenAnnot in the renamer and I-Ascribe.
+-/
+def sigAnnot (ctx : List Pred) (params : Array (Pattern × Option MLType)) (res? : Option MLType)
+  (core : Expr) : Expr :=
+  if ctx.isEmpty && params.all (Option.isNone ∘ Prod.snd) && res?.isNone then core
+  else
+    match params.foldr ((· ->' ·) ∘ Option.getD (dflt := MLType.wild) ∘ Prod.snd) (res?.getD .wild)
+    with | .TSch (.Forall vs ps t) => .Ascribe core $ .TSch $ .Forall vs (ctx ++ ps) t -- no parameters
+         | t => .Ascribe core $ .TSch $ .Forall [] ctx t
+
+def freshAux : TParser σ Symbol :=
+  modifyGet fun (pe, l) => ( s!"?p{pe.nxtAux.toSubscriptString}"
+                           , ({pe with nxtAux := pe.nxtAux + 1}, l))
+
+def varTuple? : Pattern -> Option (Array String) := go #[]
+where go acc
+  | .PVar x => acc.push x
+  | .PProd' (.PVar x) q => go (acc.push x) q
+  | _ => none
+
+/-- Pattern binding desugaring.
+p = e ≡ ?pₙ = match e with p =>
+A pattern binding `p = e` as bindings of the group, so that its variables are generalized like
+any let-bound name: with one variable `x = match e with p => x`; otherwise an auxiliary
+`?pₙ = match e with p => (x, y, ..)` and the projections `x = match ?pₙ with (x, y, ..) => x`.
+The auxiliary does not see the pattern's own variables, as a non-recursive binding does not see
+itself (depOrder knows this shape).
+-/
+def desugarPatBind (p : Pattern) (e : Expr) : TParser σ (Array Binding) := do
+  let m (rhs : Expr) := Match #[e] #[(#[p], rhs)]
+  let vs := p.vars
+  match p, h : vs.size with
+  | .PWild, _ => return #[("_", e)]
+  | _, 1 => return #[(vs[0], m (Var vs[0]))]
+  | _, 0 => return #[(<- freshAux, m CUnit)]
+  | _, n@(_ + 1) =>
+    let aux <- freshAux
+    let vs' := vs[:n-1]
+    let tupE := vs'.foldr (Prod' ∘ Var) (Var vs.back)
+    let tupP := vs'.foldr (PProd' ∘ PVar) (PVar vs.back)
+    let auxRhs := if varTuple? p == some vs then e else m tupE
+    return #[(aux, auxRhs)]
+        ++ vs.map fun x => (x, Match #[Var aux] #[(#[tupP], Var x)])
+
+/-- atom (op). technically one can also use «op» if op really is bound to the implementation.
+  I called it section despite we don't have operator sectioning here. Lean's shorthand syntax
+  is implemented instead which is much more flexible.
+  -/
+def opSection : TParser σ Expr := do
+  let op <- opToken
+  let ({ops, pre, post, ..}, _) <- get
+  let (l, r) := ("?l", "?r")
+  if let some {impl, ..} := ops.find? op then
+    match impl (Var l) (Var r) with
+    | App (App h@(Var f) (Var l')) (Var r') =>
+      if l' == l && r' == r && f != l && f != r then return h
+      else return Fun l (Fun r (impl (Var l) (Var r)))
+    | e => return Fun l (Fun r e)
+
+  let un : Option UnaryEntry := pre.find? op <|> post.find? op
+  let some {impl, ..} := un | throwUnexpected
+  match impl (Var l) with
+  | App h@(Var f) (Var l') =>
+    if l' == l && f != l then return h
+    else return Fun l (impl (Var l))
+  | e => return Fun l e
+
+/-- like transMatch, binding an annotated parameter with FunAnn (`fun (x : t) => e`) -/
+def transMatchAnn (ps : Array (Pattern × Option MLType)) (e : Expr) : Expr :=
+  let core := transMatch (ps.map Prod.fst) e
+
+  let rec ann (i : Nat) : Expr -> Expr
+    | Fun x b =>
+      if h : i < ps.size then
+        match ps[i].2 with
+        | some t => FunAnn x t (ann (i + 1) b)
+        | none => Fun x (ann (i + 1) b)
+      else Fun x b
+    | e => e
+  if ps.isEmpty then e else ann 0 core
 
 mutual
 partial def parseExpr : TParser σ Expr := withExpected "term" parsePratt
 
 partial def atom : TParser σ Expr := withExpected "atom" spaces *>
   first' #[ recordExpTyped
+          , opSection
           , prodExp
           , letDispatch
           , seqExp
@@ -166,13 +303,13 @@ partial def prodExp : TParser σ Expr := parenthesized do
   fun
   | true =>
     match h : es.size with
-    | 1 => Ascribe (transShorthand es[0]) <$> PType.tyForall false ∅
+    | 1 => Ascribe (transShorthand es[0]) <$> PType.tyForall
     | _ => error "type ascription applies to a single expression" *> throwUnexpected
   | false =>
     match h : es.size with
     | 0     => pure CUnit
     | 1     => pure $ transShorthand es[0]
-    | n@(_ + 2) => pure $ transShorthand $ es[0:n - 1].foldr Prod' es.back
+    | n@(_ + 2) => pure $ transShorthand $ es[:n - 1].foldr Prod' es.back
 
 partial def seqExp : TParser σ Expr := withExpected "do/begin block" $
   mkStmtsExpr <$> first [DO *> doBlock, beginBlock]
@@ -201,16 +338,27 @@ partial def appAtom     : TParser σ Expr := chainl1 primaryAtom appSep
 
 partial def bareAtom    : TParser σ Expr := chainl1 atom appSep
 
+/-- temporarily turns off layout for operator applications, like Lean. Note that
+This applies first token ONLY. Within the operand the layout applies as usual, so
+
+```lean
+  f $
+  (g x)    -- the operand, though not indented past f
+  h        -- a new item of the block
+```
+-/
+partial def afterOp (p : TParser σ Expr) : TParser σ Expr := dumbspaces *> p
+
 partial def parsePratt (minPrec := 0) : TParser σ Expr := loop =<< appAtom where
   loop lhs := do
     let some {prec, assoc, impl, ..} <- takeInfixOp? minPrec
       | return lhs
     let nextMin := if assoc matches .leftAssoc then prec + 1 else prec
-    loop =<< impl lhs <$> parsePratt nextMin
+    loop =<< impl lhs <$> afterOp (parsePratt nextMin)
 
 partial def atomPrefix (minPrec := 0) : TParser σ Expr := do
   let some {impl, prec,..} <- takePrefixOp? minPrec | bareAtom
-  impl <$> parsePratt prec
+  impl <$> afterOp (parsePratt prec)
 
 partial def primaryAtom (minPrec := 0) : TParser σ Expr := loop =<< atomPrefix where
   loop lhs := do
@@ -221,7 +369,8 @@ partial def matchDiscr  : TParser σ $ (Array Pattern × Option Expr) × Expr :=
   let p <- (·, ·) <$> sepBy1 COMMA parsePattern <*> (option? $ WHERE *> parseExpr)
   ARROW let body <- parseExpr     return (p, body)
 partial def matchExp    : TParser σ Expr := do
-  let m <- kwCol "match" let e <- sepBy1 COMMA parseExpr; WITH
+  let (_, m) <- kwFloor "match"
+  let e <- sepBy1 COMMA parseExpr; WITH
   let br <- barBranches matchDiscr m
   return transPatMatrix e br
 
@@ -278,42 +427,46 @@ partial def eqRhs (letCol : Nat) : TParser σ Expr :=
   | true  => withInlineBlock letCol parseExpr
   | false => parseExpr
 
-partial def let1 (letCol : Nat) : TParser σ (Symbol × Expr) := do
-  let id <- ID; let pre <- takeMany funBinderID
-  let ann? <- option? (COLON *> PType.tyForall false ∅)
-  match <- test (lookAhead BAR) with
-  | true =>
-    let br <- barBranches matchDiscr letCol
-    let core := transMatch pre $ pointedExp br
-    let rhs := match ann? with | some ty => Expr.Ascribe core ty
-                               | none => core
-    return Prod.mk id rhs
-  | false =>
-    let e₁ <- eqRhs letCol
-    let core := transMatch pre e₁
-    let rhs := match ann? with | some ty => .Ascribe core ty | none => core
-    return Prod.mk id rhs
+/-- Binding group parser. Since it is now unified we can mix id/pat binding.
+Note that `floorCol` is the let/where keyword's column, for the indent-n forms (eqRhs, barBranches).
+-/
+partial def binding (floorCol : Nat) (rec? : Bool) (warnNonRec := false) (defines := true)
+  : TParser σ (Array Binding) := do
+  let (lhs, own?) <- bindingLhs defines
+  let res? <- match own? with
+    | some t => pure (some t) -- (x : t) is annotated already
+    | none => option? (COLON *> PType.tyForall)
+  match lhs with
+  | .pat p =>
+    if rec? then
+      error "Only variables are allowed as left-hand side of `let rec'\n"; throwUnexpected
+    unless <- test (lookAhead EQ) do throwUnexpected
+    let e <- eqRhs floorCol
+    desugarPatBind p (sigAnnot [] #[] res? e)
+  | .fn name ctx params =>
+    if let some (.TSch (.Forall _ (_ :: _) _)) := res? then
+      unless params.isEmpty do
+        error "Predicates may not appear here: give them as a binder, `f [C a] ..`\n"
+        throwUnexpected
+    let (pointed, body) <-
+      if <- test (lookAhead BAR) then (true, ·) <$> pointedExp <$> barBranches matchDiscr floorCol
+      else (false, ·) <$> eqRhs floorCol
+    let core := transMatch (params.map Prod.fst) body
+    let core <-
+      if !rec? then pure core
+      else if !pointed && params.isEmpty && !(body matches Fun .. || body matches FunAnn ..) then
+        if warnNonRec then warn s!"Use let instead of letrec for nonrecursive definition of '{name}'\n"
+        pure core
+      else pure (Fix $ Fun name core)
+    return #[(name, sigAnnot ctx params res? core)]
 
-partial def letrec1 (letCol : Nat) : TParser σ (Symbol × Expr) := do
-  let id <- ID; let pre <- takeMany funBinderID
-  let ann? <- option? (COLON *> PType.tyForall false ∅)
-  match <- test (lookAhead BAR) with
-  | true =>
-    let br <- barBranches matchDiscr letCol
-    let core := Fix $ Fun id $ transMatch pre $ pointedExp br
-    let rhs := match ann? with | some ty => .Ascribe core ty | none => core
-    return Prod.mk id rhs
-  | false =>
-    let e₁ <- eqRhs letCol
-    if pre.isEmpty && !e₁ matches Fun .. then
-      warn s!"Use let instead of letrec for nonrecursive definition of '{id}'\n"
-      let core := transMatch pre e₁
-      let rhs := match ann? with | some ty => .Ascribe core ty | none => core
-      return Prod.mk id rhs
-    else
-      let core := Fix $ Fun id $ transMatch pre e₁
-      let rhs := match ann? with | some ty => .Ascribe core ty | none => core
-      return Prod.mk id rhs
+/-- field binding for record literals and instances -/
+partial def fieldBinding (floorCol : Nat) (what : String) : TParser σ Binding := do
+  match <- binding floorCol false (defines := false) with
+  | #[b@(f, _)] => if f.startsWith "?" || f == "_" then bad else return b
+  | _ => bad
+where bad : TParser σ Binding := do
+  error s!"{what} is a definition of its name, not a pattern binding\n"; throwUnexpected
 
 /--
 The body of a letexp, in one of the two forms:
@@ -328,31 +481,14 @@ partial def letBodyOrIn (letCol : Nat) (block? : Bool) : TParser σ Expr :=
     mkStmtsExpr <$> ((IN *> dumbspaces *> (beginBlock <|> (Array.singleton <$> parseExpr)))
                  <|> (vspaces *> colEq letCol *> doBlock))
   else (IN *> dumbspaces *> parseExpr) <|> (vspaces *> colEq letCol *> parseExpr)
+
 partial def letDispatch (block? := false) : TParser σ Expr := withExpected "let-expression" do
-  let letCol <- kwCol "let"
-  match <- test REC with
-  | false =>
-    match <- option? funBinder with
-    | some pat =>
-      EQ let e₁ <- withInlineBlock letCol parseExpr
-      let e₂ <- letBodyOrIn letCol block?
-      return Match #[e₁] #[(#[pat], e₂)]
-    | none =>
-      let grp <- alignedBindings (let1 letCol)
-      let e₂ <- letBodyOrIn letCol block?
-      return Let grp e₂
-  | true =>
-    match <- option? funBinder with
-    | some pat =>
-      EQ let e₁ <- withInlineBlock letCol parseExpr
-      let e₂ <- letBodyOrIn letCol block?
-      warn "found non-variable pattern on the left hand side,\nThis expression will be treated as a letexp\n"
-      return Match #[e₁] #[(#[pat], e₂)]
-    | none =>
-      --let grp <- sepBy1 AND letrec1
-      let grp <- alignedBindings (letrec1 letCol)
-      let e₂ <- letBodyOrIn letCol block?
-      return Let grp e₂
+  let (letCol, floor) <- kwFloor "let"
+  let rec? <- test REC
+  let grp <- alignedBindings (binding floor rec? (warnNonRec := rec?))
+  let e₂ <- letBodyOrIn letCol block?
+  return Let grp.flatten e₂
+
 partial def fixpointExp : TParser σ Expr := do
   REC;
   match <-option? parseExpr with
@@ -360,32 +496,27 @@ partial def fixpointExp : TParser σ Expr := do
   | none   =>                     return Var "rec"
 
 partial def funDispatch : TParser σ Expr := do
-  let f <- kwCol "fun"
+  let (_, f) <- kwFloor "fun"
   match <- test (lookAhead BAR) with
   | true => let args <- barBranches matchDiscr f; return pointedExp args
   | false =>
-    let pat <- takeMany1 funBinderID; ARROW let e <- parseExpr
-    return transMatch pat e
+    let ps <- takeMany1 param; ARROW let e <- parseExpr
+    return transMatchAnn ps e
 
 partial def condExp     : TParser σ Expr := do
   IF   let c <- parseExpr
   THEN let e₁ <- parseExpr
   ELSE let e₂ <- parseExpr        return Cond c e₁ e₂
 
-partial def recordExp   : TParser σ Expr := withExpected "record literal" $
-  transShorthand <$> (resolveBareRecord =<< braced do sepBy COMMA do
-    let f <- ID; EQ; let e <- parseExpr; return (f, e))
+partial def recordExp   : TParser σ Expr := withExpected "record literal" $ -- raw
+  (transShorthand ∘ Record none) <$> (braced $ sepBy COMMA (fieldBinding 0 "a record's field"))
 
 partial def recordExpTyped : TParser σ Expr := parenthesized do withExpected "record literal" do
-  let fs <- braced $ sepBy COMMA $ ID >>= fun f =>
-    option? (EQ *> parseExpr) <&> fun
-                                  | some e  => (f, e)
-                                  | _       => (f, Var f)
+  let fs <- braced $ sepBy COMMA $ fieldBinding 0 "a record's field" <|> ((fun f => (f, Var f)) <$> fieldName)
   COLON
   match <- PType.tyExp with
-  | ty@(.TCon s) | ty@(.TApp (.TCon s) _) =>
-    Ascribe (ty := ty) <$> reorderRecord s fs
-  | ty => .Ascribe (ty := ty) <$> resolveBareRecord fs
+  | ty@(.TCon s) | ty@(.TApp (.TCon s) _) => return .Ascribe (Record (some s) fs) ty
+  | ty => return .Ascribe (Record none fs) ty
 
 end
 end Parsing

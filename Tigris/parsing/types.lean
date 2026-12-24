@@ -57,6 +57,9 @@ inductive Pattern where
   | PConst (p : TConst)
   | PProd' (p₁ : Pattern) (p₂ : Pattern)
   | PCtor (name : String) (args : Array Pattern)
+  /-- raw record pattern. type-directed desugared into PCtors in the typechecker.
+  -/
+  | PRecord (tycon : Option String) (fields : Array String) (pats : Array Pattern)
 with @[computed_field]
   vars : Pattern -> Array String
   | .PVar x       => #[x]
@@ -64,6 +67,7 @@ with @[computed_field]
   | .PConst _     => #[]
   | .PProd' p q   => vars p ++ vars q
   | .PCtor _ args => args.flatMap vars
+  | .PRecord _ _ pats => pats.flatMap vars
 deriving Inhabited, Repr
 
 def Pattern.beq : Pattern -> Pattern -> Bool
@@ -81,11 +85,15 @@ def Pattern.toStr : Pattern -> String
   | PWild  => "_"
   | PConst p => toString p
   | PProd' p₁ p₂ => toString (toStr p₁, toStr p₂)
-  | PCtor n args => args.foldl (fun a s => a ++ " " ++ paren (prodOrApp? s) (toStr s)) n where
+  | PCtor n args => args.foldl (fun a s => a ++ " " ++ paren (prodOrApp? s) (toStr s)) n
+  | PRecord t fs ps => record t fs (ps.map toStr)
+where
   paren b s := bif b then s!"({s})" else s
   prodOrApp? | PProd' .. => true
              | PCtor _ args => if args.isEmpty then false else true
              | _ => false
+  record (t : Option String) (fs ps : Array String) :=
+    "{" ++ ", ".intercalate (fs.zipWith (s!"{·} = {·}") ps).toList ++ "}" ++ (t.map (" : " ++ ·)).getD ""
 open Pattern.toStr in
 def Pattern.render : Pattern -> String
   | PVar x => toString x
@@ -93,6 +101,7 @@ def Pattern.render : Pattern -> String
   | PConst p => p.render
   | PProd' p₁ p₂ => toString (render p₁, render p₂)
   | PCtor n args => args.foldl (fun a s => a ++ " " ++ paren (prodOrApp? s) (render s)) $ Logging.blue n
+  | PRecord t fs ps => record (t.map Logging.blue) fs (ps.map render)
 
 
 /-- Kind is a lattice.
@@ -265,7 +274,17 @@ inductive Expr where
   | Prod' (e₁ e₂ : Expr)
   | Match (aginst : Array Expr) (discr : Array (Array Pattern × Expr))
   | Ascribe (e : Expr) (ty : MLType)
+  /-- raw record literal. type-directed desugared into ctor apps. -/
+  | Record (tycon : Option Symbol) (fields : Array (Symbol × Expr))
+  /-- annotated lambda. we don't do implicit inference here. Either 'a or a referenced
+      from earlier works.
+  -/
+  | FunAnn (a : Symbol) (ty : MLType) (e : Expr)
 deriving Repr, Nonempty
+
+/-- a type hole. Used for partial signatures. -/
+@[inline] def MLType.wildName : String := "?_"
+@[inline] def MLType.wild : MLType := .TVar (.named wildName)
 
 inductive TExpr where
   | CI     (i : Int)                                    (ty : MLType)
@@ -335,7 +354,6 @@ instance : ToString Associativity where
   | .rightAssoc => "right"
 abbrev Binding := Symbol × Expr
 abbrev BindingT := Symbol × Scheme × TExpr
-abbrev PBinding := Pattern × Expr
 
 structure BinaryEntry where
   sym   : Symbol
@@ -351,13 +369,6 @@ structure UnaryEntry where
 abbrev BinaryTable := Lean.Data.Trie BinaryEntry
 abbrev PrefixTable := Lean.Data.Trie UnaryEntry
 abbrev PostfixTable := Lean.Data.Trie UnaryEntry
-/-- Value is true when the entry comes from a real
-declaration rather than a mutual-block forward reference.
-
-Previously we stored tyctor's arity here and use that information to direct
-tyapp parsing. Now tyapp is dumb (a/b-type just like Haskell2010report)
-and arity (kind) checking is done by typechecker. -/
-abbrev TyNames := Lean.Data.Trie Bool
 
 open Lean.Data.Trie in
 def Lean.Data.Trie.ofList (arr : List (String × α)) : Trie α :=
@@ -368,18 +379,24 @@ in
 attribute [inline] ofList findD
 
 abbrev tabWidth : Nat := 2
+
+/-- refactored to remove type-related stuffs. Those are now done in the checker -/
 structure PEnv where
   ops   : BinaryTable
   pre   : PrefixTable := ∅
   post  : PostfixTable := ∅
-  tys   : TyNames
-  undTy : List Symbol -- undefined types (used in mutual rectypes definition)
-  recordFields : Std.HashMap Symbol (Array Symbol) := {}
   indentStack  : List Nat := [0]
   lastEol : Nat := 0
   /-- counter for kvar  -/
   nxtK   : Nat := 0
-instance : EmptyCollection PEnv := ⟨{}, {}, {}, {}, {}, {}, {}, 0, 0⟩
+  /-- counter for the auxiliary names of pattern bindings ?pₙ -/
+  nxtAux : Nat := 0
+  /-- operators declared as constructors explicitly `type L a = N | (::) a (L a)` -/
+  ctorOps : Std.HashSet Symbol := {}
+instance : EmptyCollection PEnv := ⟨{}, {}, {}, {}, 0, 0, 0, {}⟩
+
+/-- reset the stack and Eol. Used for REPL. -/
+def PEnv.startInput (pe : PEnv) : PEnv := {pe with indentStack := [0], lastEol := 0}
 --abbrev TParser := SimpleParserT Substring.Raw Char $ StateRefT String $ StateT PEnv $ ST α
 abbrev TParser σ := SimpleParserT String.Slice Char
                   $ StateRefT (PEnv × String) (ST σ)
@@ -397,6 +414,8 @@ structure TyDecl where
   param : Array (TV × Kind)
   ctors : Array $ Symbol × List (Symbol × MLType) × Nat
   cls?  : Bool := false -- class?
+  /-- a structure definition? -/
+  record? : Bool := false
   /--
     RHS when this is a type abbreviation. we match
     against this first when dealing with TyDecl
@@ -406,22 +425,25 @@ structure TyDecl where
 deriving Repr
 
 structure InstanceDecl where
+  /-- forall binders -/
+  vars     : List TV
   ctxPreds : List Pred
   cname    : String
   args     : List MLType
   methods  : Array (String × Expr)
 deriving Repr
+/-- Pattern Binding (patBind)s are gone. We now
+desugars them into a binding group. an auxiliary binding plus one per variable.
+This way it is more uniformed and leakage should not be a problem (if we block them well). -/
 inductive TopDecl
   | idBind   : Array Binding -> TopDecl
-  | patBind  : PBinding -> TopDecl
-  | tyBind   : TyDecl -> TopDecl
+  | tyBind   : Array TyDecl -> TopDecl -- grouped for mutual defs
   | extBind  : Symbol -> String -> Scheme -> TopDecl
   | instBind : InstanceDecl -> TopDecl
 deriving Repr
 
 inductive TopDeclT
   | idBind : Array BindingT -> TopDeclT
-  | patBind : Pattern × Scheme × TExpr -> TopDeclT
   | tyBind : TyDecl -> TopDeclT
 deriving Repr
 

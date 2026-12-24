@@ -1,0 +1,21 @@
+-- all let forms after parser refactor
+type Option a = None | Some a
+type List a = Nil | Cons a (List a)
+infixr 90 "::" => Cons
+
+let Some n = Some 5
+let (a, b) = (1, 2) and c = a + b
+let (f, g) = (fun x => x, fun y => y)
+let (<+>) x y = x * 10 + y
+let Some x <*> Some y = Some (x <+> y)
+let (z : Int) = 2
+let ((u, v) : Int * Int) = (1, 1)
+
+let main =
+  let h :: _ = 10 :: Nil                  -- mixing pattern with normal let now works
+      (p, q) = (h, n)
+      k z = z + p
+  let (h, r) = (h + 1, 0)
+  match f true, f 1, g 2, Some 1 <*> Some 2 with
+  | true, i, j, Some s => k q + c + i + j + s + h + r + z + u + v -- 15+3+1+2+12+11+0+2+1+1
+  | _, _, _, _ => 0

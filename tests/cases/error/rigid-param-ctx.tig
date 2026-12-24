@@ -1,0 +1,6 @@
+-- if annotating, provide the full ctx.
+class Sh a where sh : a -> String
+
+let s (x : a) = sh x
+
+let main = 1

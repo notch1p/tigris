@@ -1,0 +1,24 @@
+-- record literals and patterns are resolved by the typechecker: by an annotation, by the
+-- expected or scrutinee type, or else by their field set. Point and Vec have the same fields,
+-- so only the first two can tell them apart.
+type Point where
+  x : Int
+  y : Int
+type Vec where
+  x : Int
+  y : Int
+type Box where
+  v : Int
+abbrev Pt = Point
+
+let p : Point = {x = 1, y = 2}  -- the expected type picks Point
+let len : Vec -> Int = fun w =>
+  match w with                  -- the scrutinee's type picks Vec
+  | {x, y} => x + y
+let q = ({y = 4, x = 3} : Pt)   -- an abbreviation of a record type; fields in any order
+let mk = {v = _}                -- a hole: fun h => Box h
+
+let main =
+  match (p, q, mk 10) with
+  | ({x = a, y = b}, {x, y} : Point, {v}) =>
+    a + b + x + y + v + len {x = 100, y = 200}  -- the argument is checked against Vec

@@ -2,7 +2,7 @@
 -- so accepting it would have to erroneously instantiate the forall.
 -- see also prog3, exampels/rankn-app
 
-let g x f : Int -> (forall a, a -> a) -> Int = 
+let g (x : Int) (f : forall a, a -> a) : Int =
   if f true 
   then f x 
   else 0

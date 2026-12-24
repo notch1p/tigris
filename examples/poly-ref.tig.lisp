@@ -14,8 +14,11 @@ let ref : ∀α, Ref (List α) = Λ α. mkref@(List α) Nil@α
 
 let main : Int =
   let _ : List Bool = setf@(List Bool) ref@Bool (Cons@Bool true Nil@Bool)
-  in match deref@(List Int) ref@Int with
-     | Cons x _ => add x 1
+  in let x : ∀α, α =
+       Λ α.
+         match deref@(List α) ref@α with
+         | Cons x _ => x
+     in add x@Int 1
 ;; == TCNF IR ==
 
 let mkref#2/1 (η#3 : a) : Ref a = let ffi#4 : Ref a = @quote(#3) in ret #4
@@ -33,12 +36,10 @@ let main#15/0 : Int =
   let con#16 : List Bool = Nil⟦⟧
   let con#17 : List Bool = Cons⟦true, #16⟧
   let app#18 : List Bool = #8(#12, #17)
-  let app#19 : List Int = #5(#12)
-  join fail#20 : Int = let fail#21 : Int = #0(#19) in ret #21
-  case #19 of
-    Cons⟦f#22 : Int, f#23 : List Int⟧ =>
-      let π#24 : Int = ADD(#22, 1) in ret #24;
-    _ => jump #20()
+  join κ#19 (v#20 : α) : α = let π#21 : Int = ADD(#20, 1) in ret #21
+  let app#22 : List α = #5(#12)
+  join fail#23 : α = let fail#24 : α = #0(#22) in ret #24
+  case #22 of Cons⟦f#25 : α, f#26 : List α⟧ => jump #19(#25); _ => jump #23()
 ;; == TCNF CC & Optimize'd ==
 
 let mkref#2/1 (η#3 : a) : Ref a = let ffi#4 : Ref a = @quote(#3) in ret #4
@@ -56,12 +57,10 @@ let main#15/0 : Int =
   let con#16 : List Bool = Nil⟦⟧
   let con#17 : List Bool = Cons⟦true, #16⟧
   let app#18 : List Bool = #8(#12, #17)
-  let app#19 : List Int = #5(#12)
-  join fail#20 : Int = let fail#21 : Int = #0(#19) in ret #21
-  case #19 of
-    Cons⟦f#22 : Int, f#23 : List Int⟧ =>
-      let π#24 : Int = ADD(#22, 1) in ret #24;
-    _ => jump #20()
+  join κ#19 (v#20 : α) : α = let π#21 : Int = ADD(#20, 1) in ret #21
+  let app#22 : List α = #5(#12)
+  join fail#23 : α = let fail#24 : α = #0(#22) in ret #24
+  case #22 of Cons⟦f#25 : α, f#26 : List α⟧ => jump #19(#25); _ => jump #23()
 ;; == Runtime ==
 (load "runtime.lisp")
 
@@ -125,12 +124,14 @@ let main#15/0 : Int =
 (defparameter |main-15|
   (let* ((|con-16| (|mk/Nil|))
          (|con-17| (|mk/Cons| t |con-16|))
-         (|app-18| (|setf-8| |ref-12| |con-17|))
-         (|app-19| (|deref-5| |ref-12|)))
-     (labels ((|fail-20| () (error 'match-failure :discr (list |app-19|))))
-        (case (|List/tag| |app-19|)
-          (1
-            (let* ((|f-22| (|Cons/f0| |app-19|))
-                   (|f-23| (|Cons/f1| |app-19|)))
-               (%int+ |f-22| 1)))
-          (t (|fail-20|))))))
+         (|app-18| (|setf-8| |ref-12| |con-17|)))
+     (labels ((|κ-19| (|v-20|) (%int+ |v-20| 1)))
+        (let* ((|app-22| (|deref-5| |ref-12|)))
+           (labels ((|fail-23| ()
+                      (error 'match-failure :discr (list |app-22|))))
+              (case (|List/tag| |app-22|)
+                (1
+                  (let* ((|f-25| (|Cons/f0| |app-22|))
+                         (|f-26| (|Cons/f1| |app-22|)))
+                     (|κ-19| |f-25|)))
+                (t (|fail-23|))))))))

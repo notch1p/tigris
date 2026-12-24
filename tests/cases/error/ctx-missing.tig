@@ -1,0 +1,6 @@
+class Sh a where sh : a -> Int
+class Sz a where sz : a -> Int
+
+let s [Sz a] (x : a) = sh x
+
+let main = 1

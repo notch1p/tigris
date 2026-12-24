@@ -1,0 +1,13 @@
+-- operator application temporarily "turns off" layout like Lean. Allows for more idiomatic style.
+class Sh a where sh : a -> Int
+let f y = y + 1
+instance Sh Int where
+  sh x =
+    f
+      x
+
+let main =
+  let a = 1 +
+  2
+  f $
+  sh a

@@ -1,0 +1,4 @@
+-- no implicit forall
+let g = fun (x : a) => x
+
+let main = 1
