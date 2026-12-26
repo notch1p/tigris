@@ -56,13 +56,25 @@ The Let(rec)-group in the surface language is inferred in SCC order, thus a nonr
 binding may still be mutually recursive iff each one of them does not mention itself. Note that
 this is different from OCaml's Let-group semantics.
 
+The surface language's bindings are richer, and the parser reduces them to the terms above.
+A binding's parameter and result annotations, its type binders \texttt{\{a b\}} and its context
+binders \texttt{[C a]} form one signature ascribed to its right-hand side, in which an unannotated
+parameter or result is a \emph{hole} $\_$. A signature with holes is \emph{partial}
+(\rref{I-Ascribe-Partial}). A pattern binding $p = e$ becomes an auxiliary binding
+$\textit{?p} = \textbf{match}\ e\ \textbf{with}\ p \to (x_1, \ldots, x_n)$ with projections
+$x_i = \textbf{match}\ \textit{?p}\ \textbf{with}\ (x_1, \ldots, x_n) \to x_i$ where $x_i \in \textsf{fv}\,p$ and all of them
+generalized in the group. GHC and OCaml lower pattern bindings the same way
+(see their \texttt{-ddump-ds-preopt} and \texttt{-dlambda}), though GHC does it
+after typechecking the binding as one group, and OCaml types the pattern as a whole.
+A lambda may annotate its binder, $\lambda(x:\tau).\,e$ (\rref{I-LamAnn,C-LamAnn}).
+
 \section{Types}
 \nonterms{tyvar,typeexpr,scheme,predicate}
 Tigris is in System F. The type system supports arbitrary ranked types,
 allows polytypes to nest everywhere in the types\footnote{Though a higher-rank scheme cannot carry predicates, for now.}.
 Later we'll show how \emph{partial} impredicativity is obtained ``for free''
 without Quick Look (Serrano et al. ICFP'20), unlike GHC -- and some unfounded
-conclusions we once boasted about.
+conclusions we previously boasted about.
 
 The usually-absent type lambda is part of the syntax directly to encode both higher-kinded
 types and type synonyms (abbreviations). It is handled with care to ensure no beta-redexes
@@ -74,6 +86,22 @@ which, in turn, is syntactic sugar for single-constructor inductive types whose 
 is the same as the value constructor. This invariant is enforced by the parser. A predicate is a typeclass constraint.
 Unlike GHC, typeclass constructor (often higher-rank) can be called directly and the methods
 can be explicitly pattern matched out of a instance with generalization.
+
+\paragraph{Annotations.} The types in the rules are those after a renamer
+(\texttt{freshen.lean}), which resolves the type variables of annotations.
+\begin{itemize}
+  \item GHC/Lean-like implicit inference.
+    Free variables are quantified at the top of its annotation, rigid,
+    unless the annotation has an explicit outermost forall (or type binders)
+    then it is an error.
+  \item OCaml-like primed type variables. These are \emph{true} metavariables with
+    HM generalization. A toplevel declaration's inner let groups see them \emph{pinned}, (denoted $[[G ; tvs]]$),
+    whose pinned variables count in $\textsf{fv}\,\Gamma$ and only the declaration's own group
+    can generalize them.
+  \item Scoped type variables. An annotation's binders scope over the expression it annotates.
+    We follow Lean's tradition here of applying that to auto-bound implicits as well. Instances
+    follow the same rule only that the quantification happens at their heads.
+\end{itemize}
 
 We now describe expression typing. Note that toplevel binding is omitted since in practice
 we simply wrap them in a Letexp whose body is \textsf{Unit}.
@@ -127,6 +155,31 @@ general} than its annotation is reported there, and the skolems must not escape 
 (see the Let-expression). Once solved, each skolem is replaced in the elaborated term by the
 corresponding instance variable, which reads $(\Lambda\overline{\alpha}.\,e)\,\overline{\beta}$ (beta-normal).
 
+With scoped type variables, the annotations inside $e$ name the binders with the same
+skolems, $e[\overline{tv}\mapsto\overline{a}]$. The second premise is an ambiguity check: a variable
+of the context must occur in the type, since nothing else could determine its dictionary. Ambiguity
+is a problem we report as currently there's no user-visible type application.
+
+\subparagraph{Partial Signatures.} A signature with holes cannot be checked with skolems. Its holes
+may stand for types mentioning its variables (e.g. $f\ (x : a) = x$ has type $\forall a.\,a\to[\bullet]$),
+yet they are part of the binding's type, which lives outside the check. Its variables are
+therefore metavariables, pinned in $e$ so that letexps within it do not generalize them, and their
+rigidity is checked once the let group is solved, through the $\textsf{sig}$ constraint the rule
+leaves:
+
+\begin{mathpar}
+  \drule{I-Ascribe-Partial}
+\end{mathpar}
+where the point is to preserve their rigidity without making them skolems.
+
+$\textsf{checksigs}$ (\rref{I-Let,Prog}) requires each variable to have stayed a metavariable,
+distinct from the signature's other variables and from the environment's. Residual predicates on the other hand must
+come from the context\footnote{Currently there's no superclass. This may change after I add them. I'm not planning to.}.
+Ambiguity check on partial signatures is done here after solving since
+since a hole may become  a variable of the context through an annotation inside $e$ for example $f\ [\textsf{Sh}\ a]\ x = \textsf{sh}\ (x : a)$.
+According to AI GHC checks partial signatures the same way: their variables are \texttt{TyVarTv}s,
+unifiable only with variables, and checked after inference.
+
 \begin{remark}
   Rank-1 ascriptions used to be split along the shallow subsumption $\vdash_\textsf{sh}$
   (jones2007) into \rref{Spec,Skol}, implemented as two local, \emph{best-effort} solves
@@ -134,17 +187,16 @@ corresponding instance variable, which reads $(\Lambda\overline{\alpha}.\,e)\,\o
   the instance, reached the pool; Skol's, against the skolems, lived in the local solve
   alone, whose leftovers were dropped, losing rigidity (i.e. instantiated what should have been stayed general).
   e.g. $\textsf{Boxed}\ \alpha = \textsf{B}\ \alpha$, $(\textsf{B}\ 1 : \forall m.\,m\
-  \textsf{Int})$ solved $m := \textsf{Boxed}$ where forall gets instantiated. The
+  \textsf{Int})$ solved with $m := \textsf{Boxed}$ where forall gets instantiated. The
   rank-n path instantiated the top-level binders with plain metavariables and never checked
   them at all.
 \end{remark}
 
-\subparagraph{Prenex conversion.} An interesting case is that we do not have prenex
+\subparagraph{Prenex Conversion.} An interesting case is that we do not have prenex
 conversion\footnote{
-  the coercion counterpart of deep skolemization $\vdash_\textsf{dsh}$.
-  The latter is used for \emph{annotated} lambdas \rref{AAbs2}
-  which is absent here at syntax level. Though we need them back if we were to support OCaml's
-  locally abstract types or GHC's scoped type variables. Not a real concern at the moment.
+  the coercion counterpart of deep skolemization $\vdash_\textsf{dsk}$.
+  The latter is used for \emph{annotated} lambdas in \rref{AAbs2}, whose subsumption we leave out
+  (see Annotated Lambdas); scoped type variables need neither.
 }
 that \rref{Gen2} requires. From what we have gathered, a direct result seems to be, that, e.g.
 the two supposedly isomorphic types are no longer so,
@@ -200,10 +252,32 @@ requires the following steps:
     stay in their scope ($\textsf{noescape}$): a skolem's scope is the check that introduced it,
     and no metavariable created outside that check may be solved to a type mentioning it. This
     is GHC's level check, with the order in which metavariables are created standing for the
-    level; it covers the group's types and the solved environment in particular.
+    level; it covers the group's types and the solved environment in particular. The group's
+    partial signatures are checked as well ($\textsf{checksigs}$, see Partial Signatures).
   \item Finally, undo step 2 (unskolemize, which inverts step 2 only) and generalize by plain HM(X)
     against the solved environment.
 \end{enumerate}
+
+\begin{mathpar}
+  \drule{Gen}
+\end{mathpar}
+Generalization rejects an ambiguous predicate, one with a variable mentioned in
+neither the type nor the environment. Such a predicate used to be dropped as vacuous
+(and its variable quantified all the same),
+and the F stage then failed to synthesize its dictionary
+(which is less of a comprehensible way of rejecting it).
+Consider the class
+$\textsf{FromI}\,\alpha$ with $\textsf{fromI} : \textsf{Int}\to\alpha$.
+A constrained pattern binding such as $(x, y) = (\textsf{fromI}\,1, 2)$ is
+rejected due to ambiguity: the projection $y : [\textsf{FromI}\,\alpha],\,\textsf{Int}$
+(from the auxillary binding
+$\textit{?p}_0 : \forall\alpha\,[\textsf{FromI}\,\alpha],\,\alpha\times\textsf{Int} $)
+has a unsolvable dictonary $\textsf{FromI}\,\alpha$
+for an $\alpha$ not free anywhere\footnote{
+  Same as GHC, unless its monomorphism restriction keeps
+  $\alpha$ monomorphic -- which suits neither our toplevel, whose declarations are finished one at a
+  time, nor the lack of OCaml's weak type variables.
+}. Though contrived, this example represents the ambiguity arising frequently from pattern bindings.
 
 \begin{remark}
   Steps 4 to 6 had problems that permitted ill-typed programs.
@@ -217,7 +291,8 @@ requires the following steps:
   $\forall\alpha.\,(\alpha\to\alpha)\to\textsf{Int}$ and could be applied to $\lambda x.\,x+1$.
 
   The judgements also used to carry a \emph{rigid set} of the lambda/pattern-bound
-  variables, which the old rank-1 ascription forbade its local solve to bind. We've switched to GHC-style level check
+  variables, which the old rank-1 ascription forbade its local solve to bind.
+  We've switched to GHC-style level check
   which also covers what it never did, the polymorphic arguments: matching
   \texttt{Cons y \_} on \textsf{Nil} and passing $y$ to $k$ above typechecked, $y$'s type being
   solved to $k$'s skolem.
@@ -237,6 +312,25 @@ e.g. $g\ 1\ \textit{id}$ elaborates to $g\ 1\ (\Lambda\alpha.\,\textit{id}\,\alp
 \Rref{Lam-Mono,Lam-Poly} are the keys to arbitrary-rank types. Concretely in \rref{Lam-Poly}
 the parameter is bound with the domain as-is, a scheme, so that a polymorphic parameter
 instantiates (\rref{I-Var}) at each use in the body.
+
+\subparagraph{Annotated Lambdas.} In inference mode, jones2007's \rref{AAbs1}
+binds the parameter at its annotation, a polytype too; we have it as-is.
+Its checking counterpart \rref{AAbs2} relates the expected domain $\sigma_a$ to
+the annotation $\tau$ by subsumption, $\sigma_a \leqslant \tau$\footnote{
+  Reads: $\sigma_a$ is as general or more than $\tau$.
+}, which we leave out: the annotation must \emph{be} the expected domain, an equation.
+Since unification never instantiates and keeps a scheme's binders rigid (\rref{U-TSch}),
+an annotation more polymorphic is rejected as expected (otherwise it is unsound) but an annotation
+less polymorphic than the domain is rejected too, as the F stage would
+need an instantiating coercion for that to function\footnote{
+  With some tests GHC seems to accept it.
+}.
+On implicit quantification: The annotation has no implicit forall which means
+that all free variable are scoped ones.
+\begin{mathpar}
+  \drule{I-LamAnn}
+  \drule{C-LamAnn}
+\end{mathpar}
 
 Syntax-wise (modulo semantics), there's no difference between an arrow type and a product type.
 Thus \rref{C-Prod} does for pairs what \rref{Lam-Mono,Lam-Poly} do for arrows: the built-in product
@@ -283,15 +377,20 @@ $\textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)$ binds $g$ at the polytype\foo
 
 Notice the claim is quantified with \textit{partial}. The deleted \rref{U-Inst1} instantiated any forall against
 non-polys in an equation thus a polytype behind a metavariable \emph{was} instantiated at its uses:
-\texttt{(id run) id}, \texttt{apply g 1 id}, $[\texttt{id}] : \textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)$, and matching an element out of such a list to
-apply it all typechecked. That part of impredicativity was obtained erroneously which we shall
-explain below. (The last is back, soundly, when the list's type is known: see above.)
+\texttt{(id run) id}, \texttt{apply g 1 id}, $[\texttt{id}] : \textsf{List}\,(\forall\alpha.\,\alpha\to\alpha)$,
+and matching an element out of such a list to apply it all typechecked.
+That part of impredicativity was obtained erroneously which we shall
+explain below. (The last is back, soundly, when the list's type is known. see above.)
 
 \paragraph{Instantiation.}
 A central part of our typechecker, which, is especially the case after first-order refactoring,
 unification is no longer higher-order -- homogenous unification for polytypes up to renaming
-by \rref{U-TSch}. Instantiation thus happens in
-\rref{I-Var,I-App-Arrow,C-Default} and the instance of \rref{I-Ascribe}, where we know
+by \rref{U-TSch}, whose binders are rigid: the solution of the bodies may neither solve a binder nor
+mention one (thus the binders are rigid in that regard). Consider this counterexample:
+$\forall\alpha.\,\alpha\to\alpha \sim \forall\beta.\,\beta\to\textsf{Int}$ would unify
+with $\alpha\mapsto\textsf{Int}$, and \rref{C-LamAnn} let $\lambda(g : \forall\beta.\,\beta\to\textsf{Int}).\,g\
+\texttt{true} + 1$ pass where $\forall\alpha.\,\alpha\to\alpha$ was expected. Instantiation thus happens in
+\rref{I-Var,I-App-Arrow,C-Default} and the instance of \rref{I-Ascribe}, where we have the knowledge of
 the provided and expected types.
 
 \begin{remark}[Why \rref{U-Inst1} is unsound]

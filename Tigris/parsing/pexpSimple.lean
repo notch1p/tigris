@@ -74,8 +74,9 @@ We have now unified all types of bindings. Applies to let and where block.
 - `p`              pattern binding. no parameters and not recursive (OCaml), and
 
 followed by an optional type annotation of the RHS (note that this differs from previous semantics)
-or alts (`| p => e ..`, not for a pattern binding). Parameters may be annotated as well, and the
-prefix forms take `[C a, ..]` binders among their parameters for the binding's context (`params`). -/
+or alts (`| p => e ..`, not for a pattern binding). Parameters may be annotated as well. The
+prefix forms take `{a b}` binders first, quantifying the binding's type variables, and `[C a, ..]`
+binders among their parameters for the binding's context (`params`). -/
 
 def annParam : TParser σ (Pattern × Option MLType) := parenthesized do
   let p <- parsePattern; COLON
@@ -88,19 +89,40 @@ def param : TParser σ (Pattern × Option MLType) := annParam <|> ((·, none) <$
 /-- p₁ and p₂ in p₁ op p₂ / (op) p₁ p₂ -/
 def operand : TParser σ (Pattern × Option MLType) := annParam <|> ((·, none) <$> funBinder')
 
+/-- {a b : K} or shorthand {a b}. Implicit binders. Note that kind annotations are fake here.
+We parse but drop them. They are always inferred. Ambiguous grammar between this and
+record pattern is solved by making a binding with just one brace binder to be
+the latter. Unlike Lean, they are only permitted to appear first in the binding. 1+ consecutively. -/
+def typeBinder : TParser σ (Array String) := braced do
+  let names <- takeMany1 PType.binderID
+  let k? <- option? (COLON *> PType.parseKind)
+  if names.size == 1 && k?.isNone then throwUnexpected -- a record pattern special rule
+  return names
+
+@[inherit_doc typeBinder] def typeBinders : TParser σ (List TV) := do
+  let names := (<- takeMany typeBinder).flatten
+  if names.hasDuplicates id then
+    error "duplicate type parameter name\n"; throwUnexpected
+  if names.any String.isUpperInit then
+    error "bound type variables must begin with a lowercase letter\n"; throwUnexpected
+  return names.foldr (List.cons ∘ .named) []
+
 /-- typeclass resolution binders. Lean-like. There's no difference between
   [C₁ ..., C₂ ...] and [C₁] [C₂]. The former does not indicate uncurried-ness. Whether
   multiple dictionaries get applied as a whole or curried-ly depends on the actual usage.
   Similarly the positions of these binders do not entail the actual ones. Dictionaries
   also appear before user args. (Unlike Lean if you check its IR)
 -/
-def params : TParser σ (List Pred × Array (Pattern × Option MLType)) := do
+def params : TParser σ (List TV × List Pred × Array (Pattern × Option MLType)) := do
+  let tvs <- typeBinders
   let items <- takeMany $ (Sum.inl <$> PType.tyPreds) <|> (Sum.inr <$> param)
   let (ctx, ps) := items.foldl (init := ((#[] : Array Pred), (#[] : Array (Pattern × Option MLType))))
     fun (cs, ps) item => match item with
       | .inl c => (cs ++ c, ps)
       | .inr p => (cs, ps.push p)
-  return (ctx.toList, ps)
+  if <- test (lookAhead typeBinder) then
+    error "type binders `{a b}` come first, before the other parameters\n"; throwUnexpected
+  return (tvs, ctx.toList, ps)
 
 /-- op in p₁ op p₂ -/
 def defOp? : TParser σ (Option Symbol) := do
@@ -118,8 +140,8 @@ def defOp? : TParser σ (Option Symbol) := do
   | none => setPosition pos *> return none
 
 inductive Lhs where
-  /-- id [C a] p₁ ... pₙ = ... -/
-  | fn (name : Symbol) (ctx : List Pred) (params : Array (Pattern × Option MLType))
+  /-- id {a b} [C a] p₁ ... pₙ = ... -/
+  | fn (name : Symbol) (tvs : List TV) (ctx : List Pred) (params : Array (Pattern × Option MLType))
   /-- p = ... -/
   | pat (p : Pattern)
 
@@ -133,26 +155,26 @@ def bindingLhs (defines : Bool) : TParser σ (Lhs × Option MLType) := do
       if reservedOp.find? op |>.isSome
       then error s!"operator {op} may not be redefined\n" *> throwUnexpected
       if defines then updateIfKnownD op (Var op)
-      let (ctx, ps) <- params
-      return (.fn op ctx ps, none)
+      let (tvs, ctx, ps) <- params
+      return (.fn op tvs ctx ps, none)
     setPosition pos
   let (p, t?) <- operand
-  let (ctx, ps) <- if p matches .PVar _ && t?.isNone
-                   then params else pure ([], #[])
+  let (tvs, ctx, ps) <- if p matches .PVar _ && t?.isNone
+                        then params else pure ([], [], #[])
 
-  if ctx.isEmpty && ps.isEmpty then
+  if tvs.isEmpty && ctx.isEmpty && ps.isEmpty then
     let afterOperand <- getPosition
     if let some op <- defOp? then
       try
         let rhs <- operand
         if defines then updateIfKnownD op (Var op)
-        return (.fn op [] #[(p, t?), rhs], none)
+        return (.fn op [] [] #[(p, t?), rhs], none)
       catch e => if op.startsWith "=" -- heuristics for non-spaced eq-then-rhs. e.g. =1 in let x=1
                  then setPosition afterOperand
                  else throw e
 
   match p with
-  | .PVar f => return (.fn f ctx ps, t?)
+  | .PVar f => return (.fn f tvs ctx ps, t?)
   | p => return (.pat p, t?)
 
 /-- Build the scheme out of the result type and all that of componenet. Those aren't
@@ -160,13 +182,16 @@ annotated become holes (denoted by MLType.wild).
 
 See also freshenAnnot in the renamer and I-Ascribe.
 -/
-def sigAnnot (ctx : List Pred) (params : Array (Pattern × Option MLType)) (res? : Option MLType)
-  (core : Expr) : Expr :=
-  if ctx.isEmpty && params.all (Option.isNone ∘ Prod.snd) && res?.isNone then core
+def sigAnnot (tvs : List TV) (ctx : List Pred) (params : Array (Pattern × Option MLType))
+  (res? : Option MLType) (core : Expr) : Expr :=
+  if tvs.isEmpty && ctx.isEmpty
+                 && params.all (Option.isNone ∘ Prod.snd)
+                 && res?.isNone
+  then core
   else
     match params.foldr ((· ->' ·) ∘ Option.getD (dflt := MLType.wild) ∘ Prod.snd) (res?.getD .wild)
-    with | .TSch (.Forall vs ps t) => .Ascribe core $ .TSch $ .Forall vs (ctx ++ ps) t -- no parameters
-         | t => .Ascribe core $ .TSch $ .Forall [] ctx t
+    with | .TSch (.Forall vs ps t) => .Ascribe core $ .TSch $ .Forall (tvs ++ vs) (ctx ++ ps) t -- no parameters
+         | t => .Ascribe core $ .TSch $ .Forall tvs ctx t
 
 def freshAux : TParser σ Symbol :=
   modifyGet fun (pe, l) => ( s!"?p{pe.nxtAux.toSubscriptString}"
@@ -442,8 +467,8 @@ partial def binding (floorCol : Nat) (rec? : Bool) (warnNonRec := false) (define
       error "Only variables are allowed as left-hand side of `let rec'\n"; throwUnexpected
     unless <- test (lookAhead EQ) do throwUnexpected
     let e <- eqRhs floorCol
-    desugarPatBind p (sigAnnot [] #[] res? e)
-  | .fn name ctx params =>
+    desugarPatBind p (sigAnnot [] [] #[] res? e)
+  | .fn name tvs ctx params =>
     if let some (.TSch (.Forall _ (_ :: _) _)) := res? then
       unless params.isEmpty do
         error "Predicates may not appear here: give them as a binder, `f [C a] ..`\n"
@@ -458,7 +483,7 @@ partial def binding (floorCol : Nat) (rec? : Bool) (warnNonRec := false) (define
         if warnNonRec then warn s!"Use let instead of letrec for nonrecursive definition of '{name}'\n"
         pure core
       else pure (Fix $ Fun name core)
-    return #[(name, sigAnnot ctx params res? core)]
+    return #[(name, sigAnnot tvs ctx params res? core)]
 
 /-- field binding for record literals and instances -/
 partial def fieldBinding (floorCol : Nat) (what : String) : TParser σ Binding := do

@@ -122,6 +122,12 @@ def List.foldlM2 [Monad m] (f : γ -> α -> β -> m γ) (init : γ)
 def List.foldr2 (f : α -> β -> γ -> γ) (init : γ) : List α -> List β -> γ
   | x :: xs, y :: ys => f x y (foldr2 f init xs ys)
   | _, _ => init
+
+def Std.TreeSet.find? (ts : Std.TreeSet α cmp) (f : α -> Bool) : Option α := do
+  for t in ts do
+    if f t then return t
+  none
+
 section
 variable {ε σ τ m α}
          [Parser.Stream σ τ]

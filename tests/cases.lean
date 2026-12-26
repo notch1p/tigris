@@ -33,6 +33,8 @@ def execCases : Array TestSpec :=
   , (cases/"op-names"      , r"68"                           , .int 68                       )
   , (cases/"op-infix"      , r"77"                           , .int 77                       )
   , (cases/"ctx-binders"   , r"198"                          , .int 198                      )
+  , (cases/"scoped-tyvars" , r"105"                          , .int 105                      )
+  , (cases/"type-binders"  , r"710"                          , .int 710                      )
   , (examples/"runst"      , r"1"                            , .int 1                        )
   , (examples/"recinst"    , r"9"                            , .int 9                        )
   , (examples/"mutual"     , r"5"                            , .int 5                        )
@@ -70,7 +72,7 @@ def errorCases : Array TestSpec :=
   , (error/"overapp"    , "Kind mismatch")
   , (error/"infer"      , "Can't unify")
   , (error/"amb2"       , "Can't unify")
-  , (error/"amb"        , "Ambiguous: HEq")
+  , (error/"amb"        , "Ambiguous: the constraint HEq")
   , (error/"recinst-fun", "Ambiguous: Eq (List")
   , (error/"imp6"       , "Can't unify")
   , (error/"rankn-contra", "Can't unify")
@@ -103,9 +105,15 @@ def errorCases : Array TestSpec :=
   , (error/"ctx-ambiguous", "Ambiguous: the type variable a of the context [Sh a] does not occur")
   , (error/"fun-ann-unbound", "Type variable\n  a\nis not in scope")
   , (error/"funann-instance", "Can't unify")
+  , (error/"ambiguous-patbind", "Ambiguous: the constraint FromI")
+  , (error/"ambiguous-primed", "Ambiguous: the constraint Eq 'a of f mentions 'a")
+  , (error/"scoped-rigid" , "Can't unify")
+  , (error/"scoped-pin"   , "Rigid type variable\n  a\nof the annotation would be\n  Bool")
+  , (error/"binders-forall-or-nothing", "Type variable\n  c\nis not in scope")
   -- syntactic restrictions: the parser's message is logged, the error is the parse failure's
   , (error/"letrec-pattern", "unexpected token")
-  , (error/"patbind-params", "unexpected token")]
+  , (error/"patbind-params", "unexpected token")
+  , (error/"binders-first" , "unexpected token")]
   |>.map fun (p, s) => {name := name p, path := p.addExtension "tig", expected := s}
 where error := cases/fp "error"
 

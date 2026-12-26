@@ -33,6 +33,8 @@ def main (fs : List String) : IO Unit := do
 
   letI motd := "A direct interpreter for the Tigris Language targeting Opt/CC'd TCNF.\n\
                 For an outdated language specifications see docs/* or my thesis.\n\
+                There's also a new formal description in typing/formal. It's a\n\
+                work-in-progress and I hope to finish that one day.
                 USAGE\n  \
                 ⬝ tigrisi [..files]\n  \
                 ⬝ Type #help;; to check available commands.\n  \
@@ -115,6 +117,12 @@ def main (fs : List String) : IO Unit := do
         let p <- Process.spawn {cmd := editor, args := fp}
         () <$ p.wait
       catch e => println! Logging.error $ toString e
+    else if buf.startsWith "#p" then
+      let fp := strip buf
+      try
+        let p <- IO.FS.readFile fp.toString
+        println! p
+      catch e => println! Logging.error $ toString e
     else if buf.startsWith "#d" then
       let sbuf := strip buf
       let query :=
@@ -143,6 +151,7 @@ def main (fs : List String) : IO Unit := do
     else if buf.startsWith "#l" then
       try
         let sbuf <- FS.readFile $ toString $ strip buf
+        println! sbuf
         let t <- asTask $ Prod.snd <$> (EIO.toIO .userError $ evaluate1 sbuf |>.run es)
         rsRef.set $ some t
         let st <- IO.ofExcept =<< wait t

@@ -1,6 +1,3 @@
--- `(op)` names an operator wherever a name is given: a constructor (declared a constructor
--- operator, so `x :: xs` is its pattern), a class method or record field, a binding; and as an
--- expression or a pattern it denotes the operator. No name to bind it to with infixl/r.
 infixr 90 "::"
 infixl 60 "<>"
 type List a = Nil | (::) a (List a)

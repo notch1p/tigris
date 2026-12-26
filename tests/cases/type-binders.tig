@@ -1,0 +1,32 @@
+-- implicit synthesized arugments (types)
+-- ambiguous grammar between this and record pattern on purpose:
+-- {a} as either {a : Type} or {a = a}. In that case, if there's only
+-- 1 argument (being the brace binder itself), then we default to record pattern.
+-- moreover for semantic soundness observed by the user, 
+-- they must be the first to appear in a binding
+
+class Sh a where sh : a -> Int
+instance Sh Int where sh x = x
+type R = {x : Int, y : Int}
+type Box a = B a
+
+let swap {a b} (x : a) (y : b) = (y, x)
+let ident {a : Type} (x : a) : a = x
+
+let unbox  {m : Type -> Type} {a : Type} (x : m a) = x       -- kinds are inferred
+let unbox' {m a : Type} (x : m a) = x
+-- (the second also works as those annotations are FAKE. we parse but drop them)
+-- (kinds are always inferred)
+
+let both {a b} [Sh a] (x : a) (y : b) = sh x
+let pair {a b : Type} (x : a) y = let g (z : b) = z in (g y, x)  -- they scope over the body
+let (<+>) {a : Type} [Sh a] (x : a) (y : a) = sh x + sh y
+let k {a : Type} : a -> a = fun z => z                       -- merged into the annotation
+let sumR {x, y} = x + y                                      -- a record pattern
+
+let main =
+  match (swap 1 true, unbox (B 2), pair 3 4) with
+  | ((true, one), B two, (four, three)) =>
+    one + ident 10 + two + both 20 false + three + four + (30 <+> 40) + k 100 + sumR {x = 200, y = 300}
+  | _ => 0
+  -- 1 + 10 + 2 + 20 + 3 + 4 + 70 + 100 + 500

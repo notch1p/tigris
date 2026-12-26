@@ -282,6 +282,21 @@ inductive Expr where
   | FunAnn (a : Symbol) (ty : MLType) (e : Expr)
 deriving Repr, Nonempty
 
+partial def Expr.mapTypes (f : MLType -> MLType) : Expr -> Expr
+  | c@(.CI ..) | c@(.CS ..) | c@(.CB ..) | c@(.CUnit) | c@(.Var ..) => c
+  | .App e₁ e₂ => .App (e₁.mapTypes f) (e₂.mapTypes f)
+  | .Cond e₁ e₂ e₃ => .Cond (e₁.mapTypes f) (e₂.mapTypes f) (e₃.mapTypes f)
+  | .Let ae e₂ => .Let (ae.map fun (s, e) => (s, e.mapTypes f)) (e₂.mapTypes f)
+  | .Fix e => .Fix (e.mapTypes f)
+  | .Fixcomb e => .Fixcomb (e.mapTypes f)
+  | .Fun a e => .Fun a (e.mapTypes f)
+  | .Prod' e₁ e₂ => .Prod' (e₁.mapTypes f) (e₂.mapTypes f)
+  | .Match aginst discr =>
+    .Match (aginst.map (·.mapTypes f)) (discr.map fun (ps, e) => (ps, e.mapTypes f))
+  | .Ascribe e ty => .Ascribe (e.mapTypes f) (f ty)
+  | .Record t fs => .Record t (fs.map fun (n, e) => (n, e.mapTypes f))
+  | .FunAnn a t e => .FunAnn a (f t) (e.mapTypes f)
+
 /-- a type hole. Used for partial signatures. -/
 @[inline] def MLType.wildName : String := "?_"
 @[inline] def MLType.wild : MLType := .TVar (.named wildName)

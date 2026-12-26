@@ -1,0 +1,12 @@
+class FromI a where fromI : Int -> a
+instance FromI Int where fromI x = x
+
+let (x, y) = (fromI 1, 2)
+-- let ?p₀ : ∀a [FromI a], a * Int = (fromI 1, 2)
+-- let x = ?p₀[0]
+-- let y : [FromI a], Int = ?p₀[1]
+
+-- here in y's proj instantiates ?p₀ but does not determine a.
+-- we don't want monomorphism restriction so that's ambiguous.
+
+let main = x + y

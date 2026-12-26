@@ -30,6 +30,16 @@ in instance : Std.ToFormat Subst where
   format xs :=
     sbracket (xs.foldl (fun acc tv ty => acc ++ Std.Format.paren (format tv ++ " ↦ " ++ format ty) ++ "," ++ line ) nil)
 
+/-- better than inlining all of these inside CState.sigs -/
+structure PartialSig where
+  /-- its variables, by their names, and the mvs standing for them -/
+  vars : List (String × MLType)
+  /-- its context at those mvs -/
+  ctx  : List Pred
+  /-- its type at those mvs, holes instantiated -/
+  ty   : MLType
+deriving Inhabited
+
 /--
   proper skolems with levels. Skolems are introducted by checking C-(Skol,Ascribe).
 -/
@@ -73,9 +83,8 @@ structure CState where
 
       also somewhat related to [vytiniotis2010] "Let Should Not Be Generalised."-/
   topLet : Bool         := false
-  /-- a list of partial signatures waiting to be checked. The assoc list
-  contains their name and respective mv; the predicates are the signature's context at those mvs. -/
-  sigs : List (List (String × MLType) × List Pred) := []
+  /-- partial signatures waiting to be checked (checkSigs) after solving constraints -/
+  sigs : List PartialSig := []
 deriving Inhabited
 
 /-- see Env.pinned -/
@@ -171,12 +180,16 @@ def binderScheme : MLType -> InferC σ Scheme
 mentioning must have stayed rigid and not escaping. This is an additional check that verifies their
 rigidity without making them skolems. As of now there's no superclass so they must not introduce
 predicates not in the signature (whose context is `ctx` and solved like `wants`).
+
+The context's variables must occur in the type, or nothing determines them (ambiguity).
+For a partial signature this is decided only now: a hole may become such a variable through an
+annotation in the body (scoped type variables), as in `let f [Sh a] x = sh (x : a)`.
 -/
-def checkSigs (sigs : List (List (String × MLType) × List Pred)) (solved : MLType -> MLType)
+def checkSigs (sigs : List PartialSig) (solved : MLType -> MLType)
   (outer : Std.TreeSet TV) (wants : List Pred) : Except TypingError Unit := do
-  for (sig, ctx) in sigs do
+  for {vars, ctx, ty} in sigs do
     let mut seen : Std.HashMap TV String := ∅
-    for (name, t) in sig do
+    for (name, t) in vars do
       match solved t with
       | .TVar w@(.mv ..) =>
         if outer.contains w then
@@ -189,8 +202,15 @@ def checkSigs (sigs : List (List (String × MLType) × List Pred)) (solved : MLT
                              (an annotation's plain type variables are rigid, a primed one is flexible)."
     -- shown with the annotation's names
     let names : Subst := seen.fold (fun s w name => s.insert w (.TVar (.named name))) ∅
+    let ty := solved ty
+    let tyFV := fv ty
+    for q in ctx do
+      for w in fv q do
+        if h : w ∈ seen ∧ w ∉ tyFV then
+          throw $ .Ambiguous s!"the type variable {seen[w]'h.1} of the context {apply names ctx} \
+                                does not occur in the type {apply names ty}\n"
     for p in wants do
-      if let some w := fv p |>.toList.find? seen.contains then
+      if let some w := fv p |>.find? seen.contains then
         unless ctx.contains p do
           throw $ .RigidSig s!"Rigid type variable\n  {seen[w]!}\nof the annotation would need the context\n  {apply names p}\n\
                                which the annotation does not give: add the binder `[{apply names p}]`."
@@ -549,6 +569,26 @@ def rigidize (tvs : Std.TreeSet TV) : Subst := tvs.foldl (fun s v => s.insert v 
 @[inherit_doc rigidize] def rigidize'(tvs : List TV) : Subst := tvs.foldl (fun s v => s.insert v (mkSkol v)) ∅
 def extend (Γ : Env) (x : String) (sch : Scheme) : Env := {Γ with E := Γ.E.insert x sch}
 attribute [inline] rigidize rigidize' mkSkol extend
+
+/-- Ambiguity. Every variable of a residual predicate must be determined, as in
+being used somewhere; otherwise nothing determines its dictionary. Previously we classified
+these predicates as vacuous and dropped then during generalization then F elab fails to synthesize them
+(which is one way of rejecting them). Returns the firrst problematic pred with its undetermined variables. -/
+def undetermined? (envFV tyFV : Std.TreeSet TV) (ps : List Pred) : Option (Pred × List TV) := do
+  for p in ps do
+    let vs := fv p |>.foldr (fun v acc => if v ∈ envFV || v ∈ tyFV then acc else v :: acc) []
+    unless vs.isEmpty do return (p, vs)
+  none
+
+@[inherit_doc undetermined?]
+def ambiguityError (what : String) (ty : MLType) (p : Pred) (vs : List TV) : TypingError :=
+  -- an mv |-> a user's variable (primed, or a partial signature's) shown by its name
+  let names : Subst := (fv ty ∪ fv p).foldl (init := ∅) fun s v =>
+    match v with | .mv _ (some n) => s.insert v (.TVar (.named n)) | _ => s
+  let (it, occur) := if vs.length == 1 then ("it", "occurs") else ("them", "occur")
+  .Ambiguous s!"the constraint {apply names p} of {what} mentions \
+                {", ".intercalate (vs.map (toString ∘ apply names ∘ TVar))}, which {occur} neither in \
+                its type {apply names ty} nor in the environment: nothing determines {it}\n"
 
 def generalize (Γ : Env) (t : MLType) (res : List Pred) : Scheme :=
   let envFV := fv Γ
@@ -942,32 +982,38 @@ partial def inferExpr (Γ : Env) : Expr -> InferC σ (TExpr × MLType × List Pr
        Thus we check their rigidity with an additional checkSig after solving.
         (reference by AI: matches what GHC does)
 
-       A variable of the context must occur in the type, otherwise nothing determines it
-       (generalize drops such a predicate as vacuous, so it was lost silently). Holes cannot
-       name a variable, so the syntactic check is exact for partial signatures too, until
-       scoped type variables (step 4) let the body's annotations mention it.
+       Scoped type variables. The binders scope over e (freshen.lean) and annotations
+       inside may e mention them. These variables are either skolems from their parents'
+       sigs, or mvs (if they are partial sigs). But obivously both of them are rigid.
+
+       A variable of the context must occur in the type, otherwise nothing determines it.
+       For a complete sig the check is syntactic. A partial one's holes may become the variable
+       through an annotation inside e and we delay that check to checkSigs after solving.
     -/
-    let tFV := fv t
-    if let some v := vs.find? fun v => !tFV.contains v && ps.any (Std.TreeSet.contains (a := v) ∘ fv) then
-      let names : Subst := vs.foldl (fun s v => s.insert v (.TVar (.named $ userName? v |>.getD $ toString v))) ∅
-      throw $ .Ambiguous s!"the type variable {apply names (TVar v)} of the context {apply names ps} \
-                            does not occur in the annotated type\n"
     if hasWild t then
       let t <- instWild t
       wfAnnot Γ $ .TSch $ .Forall vs ps t
-      let inst : Subst <- vs.foldlM (·.insert · <$> fresh) ∅
+      let mvs <- vs.mapM fun _ => fresh
+      let inst : Subst := List.foldl2 (·.insert · ·) ∅ vs mvs
       let ctx := apply inst ps
-      modify fun st => {st with sigs := (vs.map fun v => ( userName? v |>.getD $ toString v
-                                                         , apply inst $ TVar v), ctx)
-                                     :: st.sigs}
       let ty := apply inst t
-      let (te, _, p) <- checkExpr Γ ty e
+      let vars := List.zipWith (fun v m => (userName? v |>.getD $ toString v, m)) vs mvs
+      modify fun st => {st with sigs := ⟨vars, ctx, ty⟩ :: st.sigs}
+      let (te, _, p) <- checkExpr {Γ with pinned := mvs ++ Γ.pinned} ty (e.mapTypes (apply inst))
       for q in ctx do () <$ freshEvidence q
       return (.Ascribe te ty, ty, p)
+
+    let tFV := fv t
+    if let some v := vs.find? fun v => !tFV.contains v && ps.any (Std.TreeSet.contains (a := v) ∘ fv)
+    then
+      let names : Subst := vs.foldl (fun s v => s.insert v (.TVar (.named $ userName? v |>.getD $ toString v))) ∅
+      throw $ .Ambiguous s!"the type variable {apply names (TVar v)} of the context {apply names ps} \
+                            does not occur in the annotated type\n"
+
     wfAnnot Γ $ .TSch $ .Forall vs ps t
-    let inst : Subst <- vs.foldlM (fun s v => s.insert v <$> fresh) ∅
+    let inst : Subst <- vs.foldlM (·.insert · <$> fresh) ∅
     let (te, _, p) <- underSkolems vs (fun v _ => apply inst (TVar v)) fun skSub _ =>
-      checkExpr Γ (apply skSub t) e
+      checkExpr Γ (apply skSub t) (e.mapTypes (apply skSub))
     for q in ps do () <$ freshEvidence (apply inst q)
     let ty := apply inst t
 
@@ -1121,23 +1167,40 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
     if let some (v, t) := skolemLeak localChk sub solved then
       throw $ .SkolemEscape s!"the type variable {v}" t
 
+    let envFV := fv $ apply undo $ apply sub Γ
+
     -- checking partial sigs after solving
     let {sigs, ..} <- get
     checkSigs (solved := solved)
-      (sigs.take (sigs.length - startSig) |>.map fun (vs, ctx) => (vs, ctx.map finalP))
-      (fv $ apply undo $ apply sub Γ)
+      (sigs.take (sigs.length - startSig) |>.map fun s => {s with ctx := s.ctx.map finalP})
+      envFV
       (wants.map (finalP ·.2))
+
+    let predsFor evStart evEnd :=
+      wants.foldr (init := []) fun (eid, p) acc =>
+        if evStart <= eid && eid < evEnd
+        then finalP p :: acc else acc
+
+    let ambiguous? t :=
+    -- ambiguity: a binding's predicate is about its type or the environment
+      for (n, _, ty, ps, l, r) in t do
+        let ty := solved ty
+        if let some (p, vs) := undetermined?
+                                envFV (fv ty)
+                                (ps.map finalP ++ predsFor l r)
+        then throw $ ambiguityError n ty p vs
+
+    ambiguous? tyRec; ambiguous? tyNon
 
     -- consume the group's constraints (they are re-solved nowhere else) and hand back
     -- the relevant information to enclosing scope.
-    modify fun st => {st with ke, next, cst := st.cst.drop (st.cst.length - startCs)
+    modify fun st => {st with ke, next
+                              cst := st.cst.drop (st.cst.length - startCs)
                               sigs := st.sigs.drop (st.sigs.length - startSig)}
 
     for v in outer do
       let t := solved $ TVar v
       if t != TVar v then addEq (TVar v) t
-
-    let envFV := fv $ apply undo $ apply sub Γ
 
     for (eid, p) in wants do
       let p := finalP p
@@ -1145,10 +1208,6 @@ partial def inferGroup (Γ : Env) (binds : Array (String × Expr))
       if !pfv.isEmpty && pfv.all (· ∈ envFV) then
         modify fun st => {st with cst := .pr eid p :: st.cst}
 
-    let predsFor evStart evEnd :=
-      wants.foldr (init := []) fun (eid, p) acc =>
-        if evStart <= eid && eid < evEnd
-        then finalP p :: acc else acc
     let gen := fun (Γacc, bindsTyped) (n, te, ty, ps, l, r) =>
       let sch := generalize (apply undo $ apply sub Γacc) (solved ty) $ ps.map finalP ++ predsFor l r
       (extend Γacc n sch, bindsTyped.push (n, sch, finalTE te))
@@ -1203,21 +1262,10 @@ open MLType ConstraintInfer Rewritable
   η-expanded abbreviation bodies work as well.
   e.g. Apply Maybe where Apply f a = f a unifies
   with Maybe. β-redexes still never survive construction.
+
+  - mapTypes additionally applies these to its body (for scoped type variables)
 -/
-partial def expandExpr (E : Env) : Expr -> Expr
-  | c@(.CI ..) | c@(.CS ..) | c@(.CB ..) | c@(.CUnit) | c@(.Var ..) => c
-  | .App e₁ e₂ => .App (expandExpr E e₁) (expandExpr E e₂)
-  | .Cond e₁ e₂ e₃ => .Cond (expandExpr E e₁) (expandExpr E e₂) (expandExpr E e₃)
-  | .Let ae e₂ => .Let (ae.map fun (s, e) => (s, expandExpr E e)) (expandExpr E e₂)
-  | .Fix e => .Fix (expandExpr E e)
-  | .Fixcomb e => .Fixcomb (expandExpr E e)
-  | .Fun a e => .Fun a (expandExpr E e)
-  | .Prod' e₁ e₂ => .Prod' (expandExpr E e₁) (expandExpr E e₂)
-  | .Match aginst discr =>
-    .Match (aginst.map (expandExpr E)) (discr.map fun (ps, e) => (ps, expandExpr E e))
-  | .Ascribe e ty => .Ascribe (expandExpr E e) (MLType.expandT (fun S => E.synTy[S]?) ty)
-  | .Record t fs => .Record t (fs.map fun (f, e) => (f, expandExpr E e))
-  | .FunAnn a t e => .FunAnn a (MLType.expandT (fun S => E.synTy[S]?) t) (expandExpr E e)
+def expandExpr (E : Env) : Expr -> Expr := Expr.mapTypes $ MLType.expandT (E.synTy[·]?)
 
 def runInferConstraintT (e : Expr) (Γ : Env) (primed : List TV := []) (topLet := false)
   : Except TypingError (TExpr × Scheme × Logger × Nat) :=
@@ -1236,14 +1284,17 @@ def runInferConstraintT (e : Expr) (Γ : Env) (primed : List TV := []) (topLet :
         if let some (v, t) := skolemLeak chk sub $ apply sub
         then .error $ .SkolemEscape s!"the type variable {v}" t
         else if let .error e :=
-          checkSigs (sigs.map fun (vs, ctx) => (vs, apply sub ctx))
+          checkSigs (sigs.map fun s => {s with ctx := apply sub s.ctx})
                     (apply sub) (fv Γ) (wants.map $ apply sub ∘ Prod.snd)
         then .error e
         else
           let te := apply sub $ apply sub te |>.mapTypes (apply repl) (apply repl)
           let ps := List.seq2map (apply sub ∘ apply repl ∘ apply sub) preds $ wants.map Prod.snd
-          let sch := generalize Γ ty ps
-          .ok (te, sch, log, next)
+          if let some (p, vs) := undetermined? (fv Γ) (fv ty) ps
+          then .error $ ambiguityError "the expression" ty p vs
+          else
+            let sch := generalize Γ ty ps
+            .ok (te, sch, log, next)
 where runInfer1 :=
   runEST fun σ =>
     (show InferC σ $ TExpr × MLType × List Pred from do
@@ -1304,6 +1355,8 @@ in private def inferInstanceDecl (E : Env) (ci : ClassInfo) (existingCount : Nat
     let rigidTVs := fv args ∪ fv ctxPreds
     let rigidSub : Subst := rigidize rigidTVs
     let argsSk := apply rigidSub args
+    -- the head's variables scope over the methods (freshen.lean), rigid there too
+    let ordered := ordered.map fun (m, e) => (m, e.mapTypes (apply rigidSub))
     let rawBody := buildInstProvider ci ordered argsSk
     let (typedBody, inferredSch, l, n') <- runInferConstraintT rawBody E primed
     let (.Forall _ _ infRes) := inferredSch

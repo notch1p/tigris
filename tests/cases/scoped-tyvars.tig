@@ -1,0 +1,25 @@
+-- GHC/lean like scoped variables
+class Sh a where sh : a -> Int
+instance Sh Int where sh x = x
+instance Sh Bool where sh b = if b then 1 else 0
+class Eq a where eq : a -> a -> Bool
+instance Eq Int where eq x y = __eqInt x y
+type List a = Nil | Cons a (List a)
+
+let k1 : a -> a = fun x => (x : a)
+let k2 (x : a) = (fun (y : a) => y) x              -- partial works as well
+let k3 [Sh a] x = sh (x : a)                       -- the hole for x becomes a, so [Sh a] is fine
+let k4 [Sh a] x = let g z = (z : a) in sh (g x)    -- g is not generalized over a
+let k5 : forall a, a -> a =
+  fun x => let g : forall b, b -> a = fun _ => x in g true
+let k6 : a -> a = fun x => let g : forall a, a -> a = fun y => y in g x  -- shadowing
+let k7 [Eq 'a] x = eq (x : 'a) x                   -- primed reaches the type
+
+instance [Sh a], Sh (List a) where
+  sh
+  | Nil => 0
+  | Cons x _ => sh (x : a) * 10                    -- works with instasnces
+
+let main =
+  k1 1 + k2 2 + k3 3 + k4 true + k5 5 + k6 6 + (if k7 7 then 7 else 0) + sh (Cons 8 Nil)
+  -- 1 + 2 + 3 + 1 + 5 + 6 + 7 + 80

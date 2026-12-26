@@ -1,0 +1,4 @@
+-- type binders {a b} come first, before the other parameters.
+let f (x : a) {a b} = x
+
+let main = 1

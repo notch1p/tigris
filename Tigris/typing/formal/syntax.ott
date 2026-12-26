@@ -23,12 +23,13 @@ grammar
 ctor :: 'Constr_' ::= {{ com constructor }}
   | C :: :: Ctor
 
-vars, tvs :: 'Var_' ::= {{ com variable list (or set) }}
+vars, tvs :: 'Var_' ::= {{ com variable list }}
   | fv  e               :: M:: fv_term
   | fv  ty              :: M:: fv_type
   | fv  sch             :: M:: fv_scheme
   | fv  D               :: M:: fv_evctx
   | fv  G               :: M:: fv_ctx
+  | fv  ps              :: M:: fv_preds
   | fv  Cs              :: M:: fv_cs {{ com for constraints }}
   | </ tvi // , // i /> ::  :: Vars
   | { tv }              ::  :: Sing {{ com singleton set }}
@@ -43,6 +44,9 @@ expr, e :: 'E_' ::= {{ com term }}
   | \ x . e                               ::  :: Function (+ bind x in e +) 
     {{ tex \lambda\ [[x]].\ [[e]] }} 
     {{ com lambda abstraction }}
+  | \ ( x : ty ) . e                      ::  :: FunctionAnn (+ bind x in e +)
+    {{ tex \lambda\,([[x]] : [[ty]]).\ [[e]] }}
+    {{ com annotated lambda  }}
   | let x = e in e'                       ::  :: Let (+ bind x in e' +)
     {{ com letexp }}
   | e1 e2                                 ::  :: App     {{ com function application }}
@@ -79,7 +83,7 @@ tyvar, tv :: TV_ ::= {{ com type variables }}
   | alpha :: :: TV {{ com unification variable }}
   | a     :: :: Sk {{ com skolem (rigid) }}
 
-tyargs, tys ::  TYS_ ::= {{ com one or more type arguments }}
+tyargs, tys ::  TYS_ ::= {{ com type arguments }}
   | ty              ::  ::  One
   | ty tys          ::  ::  Cons
   | ( tys )         :: M::  TysParen
@@ -92,14 +96,15 @@ typeexpr, ty, t {{ tex \tau }} :: TE_ ::= {{ com type expression }}
   | t1 -> t2          ::  :: TArr {{ com arrow type }}
   | t1 * t2           ::  :: TProd {{ com product type }}
   | ( ty )            :: M:: TParen
-  | t </ ti // i />   ::  :: TApp {{ com spinal, norminal type application }}
+  | t </ ti // i />   ::  :: TApp {{ com type application (spinal and nominal) }}
   | /\ tv . ty        ::  :: TyLam (+ bind tv in ty +) {{ com type lambda }}
     {{ tex \Lambda [[tv]].\ [[ty]] }}
   | { sch }           ::  :: TSch {{ tex [[sch]] }}
-    {{ com embedded scheme i.e. polytypes }}
+    {{ com polytypes }}
+  | _                 ::  :: THole {{ com hole}} {{ tex [\bullet] }}
   | [ S ] ty          :: M:: TSubst {{ com substitution }}
   | unskolem ty       :: M:: TUnskol {{ tex \textsf{unskolem}\ [[ty]] }}
-    {{ com the inverse of rigidize }}
+    {{ com un-rigidize }}
 
 predicate, pred, P {{ tex \pi }} :: Pr_ ::= {{ com predicate }}
   | tyctor ty1 .. tyi   ::  :: Pred
@@ -122,7 +127,7 @@ scheme, sch, s {{ tex \sigma }} :: S_ ::= {{ com scheme }}
   | [ S ] sch                            ::  M:: SSubst
 
 kind, K {{ tex \kappa }} :: 'KK_' ::= {{ com kind }}
-  | Type          ::  :: kType  {{ com the impredicative 1-level universe }}
+  | Type          ::  :: kType  {{ com kind }}
   | K1 -> K2      ::  :: kArr   {{ tex [[K1]] \rightarrow [[K2]] }}
   | kappa         ::  :: kVar
   | ( K )         :: M:: kKindParen
@@ -133,24 +138,29 @@ ksubst, Sk :: 'KSub_' ::= {{ com kind substitution }}
   | </ kappai |-> Ki // i /> ::  :: kList
   | Sk1 . Sk2                ::  :: kComp   {{ tex [[Sk1]] \circ [[Sk2]] }}
 
-kctx, Kc :: 'KCtx_' ::= {{ com kind environment (KindEnv) }}
+kctx, Kc :: 'KCtx_' ::= {{ com kind environment }}
   | empty              :: M:: kNil
   | Kc , C : K         ::  :: kCtor  {{ com tycon kind }}
-  | Kc , tv : K        ::  :: kTV    {{ com type-variable kind (memo) }}
+  | Kc , tv : K        ::  :: kTV    {{ com type-variable kind }}
   | ( Kc )             :: M:: kParen 
 
-G {{ tex \Gamma }} :: 'Ctx_' ::= {{ com typing environment}}
+G {{ tex \Gamma }} :: 'Ctx_' ::= {{ com typing environment }}
   | empty        :: M:: GNil
   | G , x : sch  ::  :: GCons {{ tex [[G]], [[x]] : [[sch]] }} 
   | x : sch      ::  :: GOne
   | G1 union G2  ::  :: GJoin
+  | G ; tvs      ::  :: GPin {{ tex [[G]];\,[[tvs]] }}
+    {{ com pinned }}
   | ( G )        :: M:: GParen
   | [ S ] G      :: M:: GSubst {{ com substitution }}
 
 constraint, cst :: 'C_' ::= {{ com constraint }}
   | ty1 ~ ty2             :: :: CEq    {{ com equality constraint }}
-  | pred @ evidx          :: :: CPred  {{ com predicate constraint with evidence }}
+  | pred @ evidx          :: :: CPred  {{ com predicate with evidence }}
     {{ tex [[pred]]^[[evidx]] }}
+  | sig ( S , ps , ty )   :: :: CSig
+    {{ tex \textsf{sig}([[S]], [[ps]], [[ty]]) }}
+    {{ com partial signature }}
 
 % L is the leftover equations returned by the best-effort pool (eq-only in the implementation) 
 constraints, Cs, L :: 'Cs_' ::= {{ com constraint set}}
@@ -184,7 +194,6 @@ evctx, D {{ tex \Delta }} :: 'EvCtx_' ::= {{ com evidence context }}
 
 instancehead, ih :: 'IH_' ::= {{ com instance head }}
   | ps => tyctor ty1 .. tyi :: :: InstHead
-    {{ com forall vars are implicit }}
 
 instances, I :: 'IEnv_' ::= {{ com instance environment }}
   | empty       :: M:: INil
@@ -233,6 +242,11 @@ terminals :: 'terminals_' ::= %% copied from pi-forall
   | rigidize          ::   :: rigidize      {{ tex \textsf{rigidize} }}
   | unskolem          ::   :: unskolem      {{ tex \textsf{unskolem} }}
   | noescape          ::   :: noescape      {{ tex \textsf{noescape} }}
+  | checksigs         ::   :: checksigs     {{ tex \textsf{checksigs} }}
+  | sig               ::   :: sig           {{ tex \textsf{sig} }}
+  | fill              ::   :: fill          {{ tex \textsf{fill} }}
+  | rigid             ::   :: rigid         {{ tex \textsf{rigid} }}
+  | subseteq          ::   :: subseteq      {{ tex \subseteq }}
   | outer             ::   :: outer         {{ tex \textsf{outer} }}
   | fresh             ::   :: fresh         {{ tex \textrm{fresh} }}
   | +                 ::   :: append
@@ -254,6 +268,7 @@ formula ::  'formula_' ::=
   | tv notin fv ( ty )          :: :: tvNotFree   
   | tvs1 = tvs2                 :: :: tvsEq
   | tvs /= empty                :: :: tvsNonempty {{ tex [[tvs]] \neq \varnothing }}
+  | tvs1 subseteq tvs2          :: :: tvsSubset   {{ tex [[tvs1]] \subseteq [[tvs2]] }}
   | x : sch elem G              :: :: xInG
   | x notin dom ( G )           :: :: xNotInG
   | tv = fresh                  :: :: freshTV {{ tex [[tv]]\ \textrm{fresh} }}
@@ -278,6 +293,15 @@ formula ::  'formula_' ::=
   | noescape e ty G             :: :: noescape {{ tex \textsf{noescape}([[e]], [[ty]], [[G]]) }}
     % proper noescape judgement: each skolem introduced checking e (C-Skol, I-Ascribe) occurs in
     % neither ty nor G nor the solution of any mv created outside its check
+  | t complete                  :: :: complete {{ tex [[t]]\,\textrm{complete} }}
+    % t has no hole
+  | t1 = fill t2                :: :: fill {{ tex [[t1]] = \textsf{fill}\,[[t2]] }}
+    % each hole of t2 replaced by a fresh metavariable
+  | rigid tvs S                 :: :: rigid {{ tex \textsf{rigid}([[tvs]], [[S]]) }}
+    % S neither solves a variable of tvs nor mentions one in a solution: binders stay rigid
+  | checksigs Cs S G D          :: :: checksigs {{ tex \textsf{checksigs}([[Cs]], [[S]], [[G]], [[D]]) }}
+    % for each sig(S', ps, t) in Cs, solved by S: the variables of S' are distinct metavariables
+    % outside fv G; a predicate of D on them is one of ps; a variable of ps among them is in fv t
 
 parsing
 Cs_CJoin <= C_CEq

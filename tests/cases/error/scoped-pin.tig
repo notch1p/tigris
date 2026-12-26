@@ -1,0 +1,6 @@
+-- a is rigid with in g.
+class Sh a where sh : a -> Int
+
+let f [Sh a] x = let g z = (z : a) in (sh (g x), g true)
+
+let main = 1

@@ -1,0 +1,4 @@
+-- a is rigid in RHS
+let f (x : a) : a = let y : a = 1 in x
+
+let main = 1

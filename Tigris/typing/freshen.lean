@@ -47,6 +47,14 @@ both Lean/GHC and OCaml style forms.
 - a free primed variable (`'a`). Just like in OCaml we don't quantify those, true mvs.
   These are inferred and thus may not appear in class/type decls. Works like normal tv
   if explicitly bound.
+
+- scoped type variables (GHC/Lean Π-type style) :
+  an annotation's outermost binders scope over the expression it
+  belongs (also new implicit binder {α β}).
+  A plain variable in scope refers to that binder and is not
+  quantified again (though may be shadowed within the body). The checker substitutes what
+  stands for the binders (skolems, or a partial signature's mvs) into the inner annotations.
+  For instance decls, the head's are scoped over its methods.
 -/
 
 structure FreshenState where
@@ -69,6 +77,15 @@ variable {σ}
   let r <- k
   modify fun st => {st with scope, primedOk}
   return r
+
+/-- run k with freshened binders .mv _ name) _in scope_ under their names -/
+@[inline] def inScope (binders : List TV) (k : FreshenM σ α) : FreshenM σ α := locally do
+  modify fun st =>
+    { st with scope := binders.foldl (init := st.scope)
+                        fun | s, v@(.mv _ (some n)) => s.insert n v
+                            | s, _ => s }
+
+  k
 
 /-- check validity and freshen free tvs -/
 def freshenTV : TV -> FreshenM σ TV
@@ -164,7 +181,10 @@ partial def freshenE : Expr -> FreshenM σ Expr
   | .Prod' e₁ e₂ => .Prod' <$> freshenE e₁ <*> freshenE e₂
   | .Match aginst discr =>
     .Match <$> aginst.mapM freshenE <*> discr.mapM (fun (ps, e) => (ps, ·) <$> freshenE e)
-  | .Ascribe e ty => .Ascribe <$> freshenE e <*> freshenAnnot ty
+  | .Ascribe e ty => do
+    let ty <- freshenAnnot ty
+    let binders := match ty with | .TSch (.Forall vs _ _) => vs | _ => []
+    return .Ascribe (<- inScope binders (freshenE e)) ty -- the body is inScope of the current annotation
   | .Record t fs => .Record t <$> fs.mapM fun (f, e) => (f, ·) <$> freshenE e
 end
 
@@ -203,6 +223,6 @@ def freshenTopDecl : TopDecl -> FreshenM σ TopDecl
         modify ({· with primedOk := false})
         freshenAnnotS (.Forall inst.vars inst.ctxPreds head)
     let args := match head with | .TApp _ args => args | _ => []
-    -- the head's binders are not in scope in the methods (locally above)
-    let methods <- inst.methods.mapM (fun (n, e) => (n, ·) <$> freshenE e)
+    -- (inferInstanceDecl rigidizes them in the methods too)
+    let methods <- inScope vars do inst.methods.mapM (fun (n, e) => (n, ·) <$> freshenE e)
     return .instBind {inst with vars, ctxPreds, args, methods}

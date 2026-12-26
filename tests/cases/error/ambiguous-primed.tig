@@ -1,0 +1,8 @@
+-- since 'a occurs only in the context and there's no 
+-- evidence that assiocates x's hole with 'a so it is ambiguous.
+class Eq a where eq : a -> a -> Bool
+
+--                   (x : 'a) works
+let f [Eq 'a] x = eq x x
+
+let main = 1

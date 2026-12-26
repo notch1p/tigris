@@ -86,7 +86,7 @@ def main (paths : List String) : IO UInt32 := do
   let println s := IO.println s *> stdout.flush
   let eprintln s := IO.eprintln s *> stdout.flush
 
-  let width := 15
+  let width := 20
   let pad name := PrettyPrint.pad $ width - name.length
 
   println "== compile =="

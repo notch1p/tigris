@@ -1,0 +1,3 @@
+let f {a b} (x : a) (y : c) = x
+
+let main = 1
